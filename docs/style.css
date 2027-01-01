@@ -50,7 +50,16 @@ nav a:hover,footer a:hover,.version a:hover,#language:hover{color:white}
 .hero{position:relative;overflow:hidden;isolation:isolate;--center:calc(50% + min(22.6vw,314px))}
 .scene{position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 39% 66% at var(--center) 54%,#44040d6e,transparent 95%),var(--bg)}
 .ruby,.light{position:absolute;left:var(--center);transform:translate(-50%,-50%)}
-.ruby{top:46%;height:78%;width:auto;mix-blend-mode:screen;animation:hovering 6s ease-in-out infinite}
+.ruby{top:46%;height:78%;width:auto;mix-blend-mode:screen;animation:hovering 6s ease-in-out infinite;transition:opacity .4s}
+.show-video .ruby{opacity:0}
+.show-video .light{visibility:hidden}
+#hero-video{
+  position:absolute;left:var(--center);top:49%;transform:translate(-50%,-50%);
+  width:min(42.8vw,594px);height:auto;aspect-ratio:16/9;background:#000;
+  border-radius:14px;box-shadow:0 0 0 1px #ffffff24,0 16px 70px #83001440;
+  opacity:0;visibility:hidden;transition:opacity .4s,visibility .4s;
+}
+.show-video #hero-video{opacity:1;visibility:visible}
 .light{height:8%;width:36%;top:85%;background:radial-gradient(ellipse,#ff081d50 0%,#e4062022 27%,transparent 69%);filter:blur(6px);animation:breathe 6s ease-in-out infinite}
 #waves{position:absolute;inset:0;width:100%;height:100%}
 @keyframes hovering{0%,100%{transform:translate(-50%,-48.6%)}50%{transform:translate(-50%,-51.4%)}}
@@ -207,6 +216,7 @@ footer .inline svg{transform:rotate(-90deg)}
   .wrap{width:90%}
   .intro{min-height:570px}
   .ruby{height:71%}
+  #hero-video{width:39vw;left:75%}
   .copy>p{max-width:46vw}
   .features article{padding:0 21px}
   .features p{font-size:14px}
@@ -261,6 +271,7 @@ footer .inline svg{transform:rotate(-90deg)}
   .actions .button{padding-inline:19px}
   .primary{gap:10px}
   .ruby{top:46%;height:81%}
+  #hero-video{width:88%;left:50%;top:calc(100% - var(--art-height)/2)}
   .light{top:85%;width:70%}
   .github{border:none;height:34px;background:none;box-shadow:none;padding:0 2px}
   .github span{display:none}

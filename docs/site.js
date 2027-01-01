@@ -31,6 +31,7 @@
     language.title = localized('Mudar para português', 'Switch to English');
     language.setAttribute('aria-label', localized('EN', 'PT') + ' — ' + language.title);
     nav.setAttribute('aria-label', localized('Main', 'Principal'));
+    $('#hero-video').setAttribute('aria-label', localized('Bloodmem demo', 'Demonstração do Bloodmem'));
     $('#features').setAttribute('aria-label', localized('Features', 'Recursos'));
     $('.platforms').setAttribute('aria-label', localized('Platform', 'Plataforma'));
     $('#replay').setAttribute('aria-label', localized('Replay demo', 'Repetir demo'));
@@ -149,6 +150,44 @@ bloodmem version`;
   });
   const output = $('#output');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const hero = $('.hero');
+  const video = $('#hero-video');
+  const viewDemo = $('#view-demo');
+  let videoTimer, inView = false;
+  function scheduleVideo() {
+    clearTimeout(videoTimer);
+    if (inView && !document.hidden && !reduced.matches && !navigator.connection?.saveData) {
+      videoTimer = setTimeout(() => playVideo(false), 5000);
+    }
+  }
+  const videoObserver = new IntersectionObserver(([entry]) => {
+    inView = entry.intersectionRatio >= .5;
+    scheduleVideo();
+  }, {threshold: .5});
+  videoObserver.observe(video);
+  document.addEventListener('visibilitychange', scheduleVideo);
+  reduced.addEventListener('change', scheduleVideo);
+  function playVideo(manual) {
+    clearTimeout(videoTimer);
+    videoObserver.disconnect();
+    document.removeEventListener('visibilitychange', scheduleVideo);
+    reduced.removeEventListener('change', scheduleVideo);
+    hero.classList.add('show-video');
+    if (manual) {
+      if (!video.paused) video.currentTime = 0;
+      video.scrollIntoView({block: 'nearest'});
+    }
+    video.play().catch(error => {
+      if (!manual && error.name !== 'AbortError') hero.classList.remove('show-video');
+    });
+  }
+  viewDemo.addEventListener('click', event => {
+    if (video.error) return;
+    event.preventDefault();
+    playVideo(true);
+  });
+  video.addEventListener('ended', () => hero.classList.remove('show-video'));
+
   let index = 0, typing = 0, advance = 0;
   function walkthrough() {
     const title = localized('Café menu', 'Cardápio do café');
