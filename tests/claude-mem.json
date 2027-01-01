@@ -1,0 +1,162 @@
+{
+  "revision": "790093ff8449a213253d6579cb4063cf0d5ddfbf",
+  "quick": {
+    "search.first": 20,
+    "search.top5": 28,
+    "search.newest": 3,
+    "timeline.anchor": 14,
+    "timeline.neighbours": 15,
+    "timeline.order": 16,
+    "three-steps.reachable": 39,
+    "top-of-mind.list": 16,
+    "top-of-mind.order": 15
+  },
+  "default": {
+    "search.first": 26,
+    "search.top5": 35,
+    "search.newest": 5,
+    "timeline.anchor": 13,
+    "timeline.neighbours": 13,
+    "timeline.order": 16,
+    "three-steps.reachable": 45,
+    "top-of-mind.list": 16,
+    "top-of-mind.order": 15
+  },
+  "product": {
+    "locomo": {
+      "documents": 5882,
+      "queries": 1535,
+      "ndcg10": 0.4610699697493362,
+      "recall10": 0.6130676560323799,
+      "mrr10": 0.4372467814487366,
+      "sample": "4f4b55d631145a5621a07c02679d6cd5ad4659f724dc5483f241efa7a8ba8ad3"
+    },
+    "en-en": {
+      "documents": 955,
+      "queries": 600,
+      "ndcg10": 0.6899416791103934,
+      "recall10": 0.8638611111111114,
+      "mrr10": 0.6486461640211637,
+      "sample": "e41abf1e45409311459edc08b70f5d14227c57825a40d893422c6cac4e95e609"
+    },
+    "ja-en": {
+      "documents": 955,
+      "queries": 600,
+      "ndcg10": 0.42518384629692685,
+      "recall10": 0.6049722222222221,
+      "mrr10": 0.38035582010582003,
+      "sample": "e41abf1e45409311459edc08b70f5d14227c57825a40d893422c6cac4e95e609"
+    },
+    "ja-ja": {
+      "documents": 200,
+      "queries": 115,
+      "ndcg10": 0.6897739559187277,
+      "recall10": 0.8739130434782608,
+      "mrr10": 0.6337888198757764,
+      "sample": "835c1e0346e9b5a7d11033d687835d82e9386b5c0459b32efc56f12e10056991"
+    },
+    "zh-en": {
+      "documents": 955,
+      "queries": 600,
+      "ndcg10": 0.4978515204790393,
+      "recall10": 0.6888611111111111,
+      "mrr10": 0.45050264550264546,
+      "sample": "e41abf1e45409311459edc08b70f5d14227c57825a40d893422c6cac4e95e609"
+    },
+    "zh-zh": {
+      "documents": 955,
+      "queries": 600,
+      "ndcg10": 0.5991519930522138,
+      "recall10": 0.7649444444444445,
+      "mrr10": 0.5658763227513225,
+      "sample": "e41abf1e45409311459edc08b70f5d14227c57825a40d893422c6cac4e95e609"
+    }
+  },
+  "prompts": {
+    "sample": "3616e2fe863366959f50e09ae431930b06d96c9935a4e8f02ef10784e4c7020c",
+    "quality": {
+      "lexical": {
+        "single": {
+          "recall1": 0.304,
+          "recall10": 0.779,
+          "ndcg10": 0.528,
+          "mrr10": 0.449
+        },
+        "double": {
+          "recall1": 0.794,
+          "recall10": 0.932,
+          "ndcg10": 0.87,
+          "mrr10": 0.849
+        },
+        "question": {
+          "recall1": 0.21,
+          "recall10": 0.271,
+          "ndcg10": 0.249,
+          "mrr10": 0.256
+        }
+      },
+      "hybrid": {
+        "single": {
+          "recall1": 0.27,
+          "recall10": 0.735,
+          "ndcg10": 0.486,
+          "mrr10": 0.407
+        },
+        "double": {
+          "recall1": 0.732,
+          "recall10": 0.957,
+          "ndcg10": 0.854,
+          "mrr10": 0.82
+        },
+        "question": {
+          "recall1": 0.25,
+          "recall10": 0.522,
+          "ndcg10": 0.391,
+          "mrr10": 0.37
+        }
+      }
+    },
+    "pooled": {
+      "lexical": {
+        "single": {
+          "recall1": 0.105,
+          "recall10": 0.414,
+          "ndcg10": 0.239,
+          "mrr10": 0.186
+        },
+        "double": {
+          "recall1": 0.651,
+          "recall10": 0.889,
+          "ndcg10": 0.773,
+          "mrr10": 0.735
+        },
+        "question": {
+          "recall1": 0.182,
+          "recall10": 0.266,
+          "ndcg10": 0.231,
+          "mrr10": 0.232
+        }
+      },
+      "hybrid": {
+        "single": {
+          "recall1": 0.085,
+          "recall10": 0.363,
+          "ndcg10": 0.206,
+          "mrr10": 0.158
+        },
+        "double": {
+          "recall1": 0.523,
+          "recall10": 0.881,
+          "ndcg10": 0.706,
+          "mrr10": 0.649
+        },
+        "question": {
+          "recall1": 0.198,
+          "recall10": 0.393,
+          "ndcg10": 0.3,
+          "mrr10": 0.286
+        }
+      }
+    }
+  }
+}

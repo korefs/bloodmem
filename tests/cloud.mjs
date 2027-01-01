@@ -16,14 +16,14 @@ const headers = {
   accept: "application/json, text/event-stream",
   "mcp-protocol-version": "2025-11-25",
 };
-function start(secret = token, persist = undefined) {
+function start(secret = token, persist = undefined, wasm = undefined) {
   return new Miniflare(convertV4MiniflareOptions({
     host: "127.0.0.1", cf: false, resourcePersistencePath: persist,
     workers: [{
       name: config.name, compatibilityDate: config.compatibility_date,
       modules: [
         { type: "ESModule", path: config.main },
-        { type: "CompiledWasm", path: "cloud/bloodmem.wasm" },
+        { type: "CompiledWasm", path: "cloud/bloodmem.wasm", contents: wasm },
       ],
       durableObjects: Object.fromEntries(config.durable_objects.bindings.map(b =>
         [b.name, { className: b.class_name, useSQLite: config.migrations[0].new_sqlite_classes.includes(b.class_name) }])),
@@ -88,7 +88,18 @@ test("HTTP authentication, origins, protocol version and message framing", async
   assert.deepEqual(await res.json(), { jsonrpc: "2.0", id: "req", result: {} });
   assert.equal((await post(server, "{")).status, 400);
   assert.equal((await post(server, [ping])).status, 400);
-  assert.equal((await post(server, " ".repeat(4194305))).status, 413);
+  // Send an unknown-length body. Otherwise workerd can reject Content-Length
+  // before the test client finishes writing and the client sees only EPIPE.
+  const oversized = new ReadableStream({
+    start(controller) {
+      for (let i=0; i<64; i++) controller.enqueue(new Uint8Array(65536));
+      controller.enqueue(new Uint8Array(1));
+      controller.close();
+    },
+  });
+  assert.equal((await server.dispatchFetch(url, {
+    method: "POST", headers, body: oversized, duplex: "half",
+  })).status, 413);
   const migration = await post(server, { ...ping, method: "tools/call", params: { name: "migrate" } });
   assert.equal((await migration.json()).error.code, -32602);
 });
@@ -108,7 +119,7 @@ test("every advertised MCP tool runs against Durable Object SQLite", async t => 
   const server = start();
   t.after(() => server.dispose());
   const { tools } = await rpc(server, "tools/list");
-  assert.equal(tools.length, 28);
+  assert.equal(tools.length, 35);
   const called = new Set();
   const call = (name, args, error) => {
     called.add(name);
@@ -142,17 +153,52 @@ test("every advertised MCP tool runs against Durable Object SQLite", async t => 
   const pid = await call("mem_save_prompt", { session_id: "s", content: "Açúcar 🌎", source_inbox_id: "i" });
   const [prompt] = await call("mem_search_prompts", { query: "acucar" });
   assert.equal(prompt.id, pid);
+  const promptVector = { embedding_model:"prompt-model", embedding:[0,1] };
+  await call("mem_embed", { ...promptVector, entity_kind:"prompt", id:pid, revision_count:1, expected_project:project });
+  const question = { ...promptVector, project, query:"sweetener", mode:"semantic" };
+  assert.equal((await call("mem_search_prompts", question))[0].id, pid);
   assert.equal((await call("mem_recent_prompts"))[0].id, pid);
   const source = { sync_id: prompt.sync_id };
   assert.equal((await call("mem_prompt_source", source)).Kind, "live");
   await call("mem_delete_prompt", { id: pid });
+  assert.equal(await call("mem_search_prompts", question), null);
   assert.equal((await call("mem_prompt_source", source)).Kind, "deleted");
-  const other = await call("mem_save", { ...args, title: "Second" });
+  const other = await call("mem_save", { ...args, title: "Second", type: "rule",
+    content: "Run the suite before merging", details: { files_modified: ["src/test.ts"], concepts: ["testing", "validação"] } });
+  const [pending] = await call("mem_rules", { project, state: "pending" });
+  assert.equal(pending.id, other);
+  assert.deepEqual((await call("mem_context", { project })).ids, [id]);
+  const review = { id: other, expected_project: project, revision_count: 1 };
+  await call("mem_rule", { ...review, state: "approved" });
+  await call("mem_rule", { ...review, state: "approved", event: "repeat" });
+  assert.ok((await call("mem_rules", { project, state: "approved" }))[0].strength > 1.5);
+  assert.equal((await call("mem_context", { project, limit: 1 })).ids.length, 1);
+  const accent = await call("mem_context", { project, query: "validacao" });
+  assert.deepEqual(accent.ids, [other]);
+  assert.match(accent.context, /validação/);
+  const vector = { embedding: [0.1, 0.8, -0.5], embedding_model: "test" };
+  await call("mem_embed", { ...review, ...vector, embedding_parts: [[-1, 0, 0],[-0.9,0,0]] });
+  const hits = await call("mem_search", { ...vector, mode: "semantic", project, query: "checks",
+    file: "test.ts", concept: "testing", compact: true });
+  assert.equal(hits[0].id, other);
+  assert.ok(hits[0].similarity > 0.99);
+  assert.ok(!("content" in hits[0]));
+  const second = await call("mem_search",{ ...vector, embedding:[-1,0,0], mode:"semantic",project,query:"other part" });
+  assert.deepEqual(second.map(x=>x.id), [other]);
+  assert.equal(second[0].passage,1);
+  const ctx = await call("mem_context", { ...vector, project, query: "checks", budget_bytes: 256 });
+  assert.deepEqual(ctx.ids, [other]);
+  assert.equal(new TextEncoder().encode(ctx.context).length, ctx.bytes);
+  assert.ok(ctx.bytes <= 256);
+  assert.deepEqual((await call("mem_get_observations", { project, ids: [other, id], record_open: true })).map(x => x.id), [other, id]);
+  assert.equal((await call("mem_timeline", { project, project_wide: true, query: "suite" })).focus.id, other);
+  assert.ok((await call("mem_session_summary", { project, session_id: "s" })).observation_ids.includes(other));
   const plan = { ids: [id, other], expected_project: project };
   const { fingerprint } = await call("mem_consolidate", plan);
   const merged = await call("mem_consolidate", { ...plan, confirm: true, fingerprint });
   assert.equal((await call("mem_stats")).total_observations, 1);
   await call("mem_session_end", { id: "s", summary: "done" });
+  assert.equal((await call("mem_search_sessions", { project, query:"done" }))[0].id, "s");
   const data = await call("mem_export", { project });
   assert.equal(data.observations.length, 3);
   assert.equal(data.sessions[0].summary, "done");
@@ -167,6 +213,32 @@ test("every advertised MCP tool runs against Durable Object SQLite", async t => 
   assert.equal((await call("mem_import", { data })).sessions_imported, 0);
   assert.deepEqual([...called].sort(), tools.map(x => x.name).sort());
 });
+
+// CI can provide the pre-upgrade artifact without shipping a second Worker.
+if (process.env.BLOODMEM_V1_WASM) {
+  test("upgrade a live v1 Durable Object and reindex both virtual tables", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bloodmem-upgrade-"));
+    let server = start(token, dir, readFileSync(process.env.BLOODMEM_V1_WASM));
+    try {
+      assert.equal((await rpc(server, "tools/list")).tools.length, 28);
+      const session = { id: "v1", project: "legacy" };
+      await tool(server, "mem_session_start", session);
+      const data = { session_id: session.id, content: "Remember the old route" };
+      const id = await tool(server, "mem_save", { ...data, title: "Café", type: "decision" });
+      await tool(server, "mem_save_prompt", data);
+      await server.dispose();
+      server = start(token, dir);
+      assert.equal((await tool(server, "mem_search", { query: "cafe" }))[0].id, id);
+      assert.equal((await tool(server, "mem_search_prompts", { query: "route" }))[0].content, data.content);
+      await tool(server, "mem_session_end", { ...session, auto_summary: true });
+      const result = await tool(server, "mem_get_session", { id: session.id });
+      assert.deepEqual(JSON.parse(result.summary).decisions, [data.content]);
+    } finally {
+      await server.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("transactions roll back after partial imports, validation and SQL failures", async t => {
   const server = start();

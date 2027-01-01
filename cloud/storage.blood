@@ -6,6 +6,7 @@ pub extern service Native {
     fn bind(value: [u8]) = "bm_bind"
     fn step(sql: [u8]) -> i32 = "bm_step"
     fn normalize(value: [u8]) -> i32 = "bm_normalize"
+    fn decompose(value: [u8]) -> i32 = "bm_decompose"
     fn read(mut bytes: [u8]) = "bm_read"
     fn equal(a: [u8], b: [u8]) -> bool = "bm_equal"
     fn send(status: i32, body: [u8], headers: [u8]) = "bm_send"
@@ -20,6 +21,11 @@ priv fn receive(size: i32) -> str needs { Native } fails { Error } {
 priv fn nfc(s: str) -> str needs { Native } fails { Error } {
     if std.bytes.find_byte_opt(s,0) is .Some(_) { fail Error { message: "NUL in text" } }
     receive(Native.normalize(s))?
+}
+
+priv fn nfd(s: str) -> str needs { Native } fails { Error } {
+    if std.bytes.find_byte_opt(s,0) is .Some(_) { fail Error { message: "NUL in text" } }
+    receive(Native.decompose(s))?
 }
 
 // The Durable Object owns the connection. The handle is only used by the
@@ -55,8 +61,11 @@ priv fn initialize() needs { Native } fails { Error } {
     if version == "" {
         script(0,SCHEMA)?
         install_fts(0)?
-        script(0,"INSERT INTO bloodmem_schema VALUES(1)")?
-    } else if version != "1" {
+        script(0,"INSERT INTO bloodmem_schema VALUES(2)")?
+    } else if version == "1" {
+        upgrade_v1(0)?
+        script(0,"UPDATE bloodmem_schema SET version=2")?
+    } else if version != "2" {
         fail Error { message: "unsupported database version" }
     } else if !fts_current(0)? {
         script(0,DROP_FTS)?

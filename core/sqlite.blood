@@ -15,6 +15,7 @@ pub extern service Native {
     fn column(stmt: u64, i: i32) -> Option<std.ffi.CStr> = "sqlite3_column_text"
     fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
     fn nfc(@ptr value: [u8]) -> Option<std.ffi.CStr> = "utf8proc_NFC"
+    fn nfd(@ptr value: [u8]) -> Option<std.ffi.CStr> = "utf8proc_NFD"
     fn release(p: std.ffi.CStr) = "free"
 }
 
@@ -72,6 +73,14 @@ priv fn nfc(s: str) -> str needs { Native } fails { Error } {
     fail Error { message: "NFC normalization failed" }
 }
 
+priv fn nfd(s: str) -> str needs { Native } fails { Error } {
+    if Native.nfd(cstring(s)?) is .Some(p) {
+        defer Native.release(p)
+        return p.to_str() ?? fail Error { message: "invalid UTF-8" }
+    }
+    fail Error { message: "NFD normalization failed" }
+}
+
 pub fn call(path: str, tool: str, args: std.json.Value) -> str needs { Native } fails { Error } {
     validate(tool,args)?
     transaction(path,tool,args)?
@@ -98,7 +107,7 @@ priv fn run_transaction(db: u64, tool: str, args: std.json.Value, work: Option<J
     // on their first reopen after the migration commits.
     let app = one(db,"PRAGMA application_id",[])?
     let version = one(db,"PRAGMA user_version",[])?
-    if (app=="1112360269" && version=="1") || (app=="0" && version=="0" && one(db,"SELECT count(*) FROM sqlite_master",[])?=="0") {
+    if (app=="1112360269" && (version=="1" || version=="2")) || (app=="0" && version=="0" && one(db,"SELECT count(*) FROM sqlite_master",[])?=="0") {
         let journal = one(db,"PRAGMA journal_mode=WAL",[])?
         if journal!="wal" { fail Error { message: "WAL unavailable" } }
         script(db,"PRAGMA journal_size_limit=67108864; PRAGMA synchronous=NORMAL")?

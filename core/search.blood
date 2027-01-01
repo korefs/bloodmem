@@ -1,17 +1,37 @@
 namespace bloodmem
 
-priv const RANK: str = "bm25(observations_fts,5.0,1.0,0.0,0.0,0.0,3.0)"
+priv const RANK: str = "bm25(observations_fts,5.0,1.0,0.0,0.0,0.0,3.0,0.8)"
+priv const INDEX_ROW: str = r#"json_object('id',o.id,'type',o.type,'title',substr(o.title,1,160),
+    'project',o.project,'updated_at',o.updated_at,'bytes',length(cast(o.content AS BLOB)))"#
+priv const ELIGIBLE: str = r#" AND o.scope='project' AND coalesce(o.org,'')=''
+    AND coalesce(o.rule_state,'')!='dismissed' AND (o.type NOT IN ('rule','tool') OR o.rule_state='approved')
+    AND (o.expires_at IS NULL OR datetime(o.expires_at)>datetime('now'))"#
 priv const BOOST: str = r#"(1.0 + CASE WHEN o.pinned THEN 0.10 ELSE 0.0 END
     + 0.06*(1.0/(1.0+max(0.0,julianday('now')-coalesce(julianday(o.last_seen_at),julianday(o.updated_at),julianday(o.created_at),julianday('now')))/30.0))
     + 0.04*((max(0,coalesce(o.revision_count,0))+max(0,coalesce(o.duplicate_count,0)))/
         (max(0,coalesce(o.revision_count,0))+max(0,coalesce(o.duplicate_count,0))+4.0)))"#
+
+priv const DIACRITICS: str = "̧̨̛̣̤̥̦̭̮̰̱̀́̂̃̄̆̇̈̉̊̋̌̏̑"
+
+// Keep the evidence check aligned with FTS5's remove_diacritics option.
+// Only the comparison key changes. The user sees the original text.
+priv fn folded(s: str) -> str needs { Native } fails { Error } {
+    if std.text.is_ascii(s) { return std.text.ascii_lower_str(s) }
+    let result=""
+    for ch in nfd(std.text.lower(s))?.chars() {
+        let c=""
+        std.text.push_char(mut c,ch)
+        if c.len()==1 || !DIACRITICS.contains(c) { result.push(c) }
+    }
+    result
+}
 
 priv fn short(term: str) -> bool {
     let count: u64 = 0
     for ch in term.chars() {
         let c = ""
         std.text.push_char(mut c,ch)
-        if !"̧̨̛̣̤̥̦̭̮̰̱̀́̂̃̄̆̇̈̉̊̋̌̏̑".contains(c) { count += 1 }
+        if !DIACRITICS.contains(c) { count += 1 }
         if count == 3 { return false }
     }
     true
@@ -46,7 +66,7 @@ priv fn like_group(mut args: Vec<str>, term: str, prompts: bool) -> str {
     args.push("%$literal%")
     let pred = "LIKE ?${args.len()} ESCAPE '\\'"
     if prompts { "(p.content $pred OR p.project $pred)" }
-    else { "(o.title $pred OR o.content $pred OR o.tool_name $pred OR o.type $pred OR o.project $pred OR o.topic_key $pred)" }
+    else { "(o.title $pred OR o.content $pred OR o.tool_name $pred OR o.type $pred OR o.project $pred OR o.topic_key $pred OR o.details $pred)" }
 }
 
 priv fn merge_hits(mut result: Vec<str>, hits: Vec<str>, limit: u64) fails { Error } {
@@ -58,22 +78,47 @@ priv fn merge_hits(mut result: Vec<str>, hits: Vec<str>, limit: u64) fails { Err
     }
 }
 
-priv fn ranked(db: u64, a: std.json.Value, project: str, q: str, limit: u64, any: bool, prompts: bool) -> Vec<str> needs { Native } fails { Error } {
+priv fn observation_filters(mut args: Vec<str>, a: std.json.Value, automatic: bool) -> str fails { Error } {
+    let filters = "o.deleted_at IS NULL AND (?1='' OR lower(o.project)=?1)"
+    if automatic {
+        filters.push(ELIGIBLE)
+        filters.push(" AND iif(o.rule_state='approved' AND o.rule_history IS NOT NULL AND NOT o.pinned,$STRENGTH>=0,1)")
+    }
+    for key in ["type","scope","org","session_id","file","concept","since","until"] {
+        let value = text(a,key)
+        if value=="" { continue }
+        if key=="scope" { value=normalize_scope(value) }
+        let param = "?${args.len()+1}"
+        if key=="file" {
+            filters.push(" AND EXISTS (SELECT 1 FROM json_each(o.details) d JOIN json_each(iif(d.type='array',d.value,'[]')) f WHERE d.key IN ('files_modified','files_read','files_referenced') AND (f.value=$param OR substr(f.value,-length($param)-1)='/'||$param))")
+        } else if key=="concept" {
+            filters.push(" AND EXISTS (SELECT 1 FROM json_each(o.details,'$.concepts') WHERE value=$param COLLATE NOCASE)")
+        } else if key=="since" || key=="until" {
+            if timestamp(value)==std.i64.MIN { fail Error { message: "invalid $key date" } }
+            if key=="since" { filters.push(" AND julianday(o.created_at)>=julianday($param)") }
+            else if value.len()==10 { filters.push(" AND julianday(o.created_at)<julianday($param,'+1 day')") }
+            else { filters.push(" AND julianday(o.created_at)<=julianday($param)") }
+        } else { filters.push(" AND o.$key=$param") }
+        args.push(value)
+    }
+    filters
+}
+
+priv fn projection(a: std.json.Value) -> str {
+    if field(a,"compact").encode()=="true" { INDEX_ROW } else { OBS }
+}
+
+priv fn ranked(db: u64, a: std.json.Value, project: str, q: str, limit: u64, any: bool, prompts: bool, automatic: bool = false) -> Vec<str> needs { Native } fails { Error } {
     let args = Vec<str>.new()
     args.push(project.clone())
     let filters = "(?1='' OR p.project=?1)"
-    if !prompts {
-        let area = text(a,"scope")
-        args.push(text(a,"type"))
-        args.push(if area == "" { "" } else { normalize_scope(area) })
-        args.push(text(a,"org"))
-        filters = "o.deleted_at IS NULL AND (?1='' OR lower(o.project)=?1) AND (?2='' OR o.type=?2) AND (?3='' OR o.scope=?3) AND (?4='' OR o.org=?4)"
-    }
+    if !prompts { filters = observation_filters(mut args,a,automatic)? }
+    let fields = projection(a)
     let result = Vec<str>.new()
     if !prompts && q.contains("/") {
         args.push(q.clone())
-        result = rows(db,"SELECT json_set($OBS,'$.rank',-1000) FROM observations o WHERE $filters AND o.topic_key=?5 ORDER BY o.updated_at DESC LIMIT $limit",args)?
-        args.truncate(4)
+        result = rows(db,"SELECT json_set($fields,'$.rank',-1000) FROM observations o WHERE $filters AND o.topic_key=?${args.len()} ORDER BY o.updated_at DESC LIMIT $limit",args)?
+        args.truncate(args.len()-1)
     }
     let words = terms(q,any)
     let long = Vec<str>.new()
@@ -109,9 +154,18 @@ priv fn ranked(db: u64, a: std.json.Value, project: str, q: str, limit: u64, any
         args.push(std.text.join(long,if any { " OR " } else { " " }))
         filters.push(" AND $table MATCH ?${args.len()}")
         rank = RANK
-        order = if prompts { "fts.rank" } else { "$RANK * $BOOST ASC,coalesce(nullif(o.sync_id,''),printf('%020d',o.id)),o.id" }
+        order = if prompts { "fts.rank,p.created_at DESC,p.id DESC" } else { "$RANK * $BOOST ASC,coalesce(nullif(o.sync_id,''),printf('%020d',o.id)),o.id" }
+        // A trigram substring can be an unrelated word ("auth" in "author").
+        // Keep those hits, after whole words, for simple single-term lookups.
+        if prompts && words.len()==1 && words[0].len()<=128 {
+            let plain=for c in std.bytes.of_str(words[0]) { if !std.text.is_ascii_alnum(c) { break false } } else { true }
+            if plain {
+                args.push("*[^a-z0-9]${std.text.ascii_lower_str(words[0])}[^a-z0-9]*")
+                order="((' '||lower(p.content)||' ') GLOB ?${args.len()}) DESC,$order"
+            }
+        }
     }
-    let columns = if prompts { PROMPT } else if !use_fts { "json_set($OBS,'$.rank',0)" } else { "json_set($OBS,'$.rank',json(printf('%!.17g',$rank)))" }
+    let columns = if prompts { PROMPT } else if !use_fts { "json_set($fields,'$.rank',0)" } else { "json_set($fields,'$.rank',json(printf('%!.17g',$rank)))" }
     let hits = rows(db,"SELECT $columns FROM $from WHERE $filters ORDER BY $order LIMIT $limit",args)?
     merge_hits(mut result,hits,limit)?
     result
@@ -122,19 +176,53 @@ priv fn search(db: u64, a: std.json.Value, project: str, prompts: bool) -> str n
     let mode = text(a,"match_mode")
     if mode != "" && mode != "all" && mode != "any" { fail Error { message: "invalid match_mode ${std.json.encode(mode)}: must be \"all\" or \"any\"" } }
     if q.len() > 65536 { fail Error { message: "fts query too large: got ${q.len()} bytes; maximum is 65536 bytes; shorten the query and retry" } }
-    if q.trim()=="" && (mode=="all" || prompts) {
+    if q.trim()=="" && (mode=="all" || (prompts && text(a,"unindexed_for")=="")) {
         let label = if prompts { "search prompts" } else { "search" }
         fail Error { message: "$label: SQL logic error: fts5: syntax error near \"\" (1)" }
     }
     let limit = positive(a,"limit",10)
-    if prompts { return nullable_list(ranked(db,a,text(a,"project"),q,limit,false,true)?) }
+    let strategy=text(a,"mode")
+    if strategy!="" && strategy!="lexical" && strategy!="semantic" && strategy!="hybrid" { fail Error { message: "invalid search mode" } }
+    if mode!="" && (strategy=="semantic" || strategy=="hybrid" || !field(a,"embedding").is_null()) { fail Error { message: "match_mode requires lexical search" } }
+    if prompts && text(a,"unindexed_for")=="" && (strategy=="lexical" || (strategy=="" && !has_embedding(a))) {
+        return nullable_list(ranked(db,a,project,q,limit,false,true)?)
+    }
     if limit > 20 { limit = 20 }
+    if strategy=="semantic" { return nullable_list(fused(db,a,project,Vec<str>.new(),limit,false,prompts)?) }
+    if text(a,"unindexed_for")!="" {
+        if project=="" || q!="" { fail Error { message: "indexing requires project and an empty query" } }
+        let cursor = (a.get("after_id") ?? std.json.Value.from_i64(0)).as_u64() ?? fail Error { message:"invalid after_id" }
+        if prompts {
+            return nullable_list(rows(db,"SELECT $PROMPT FROM user_prompts p WHERE p.project=? AND p.id>$cursor AND (p.embedding IS NULL OR coalesce(p.embedding_model,'')!=?) ORDER BY p.id LIMIT $limit",[project.clone(),text(a,"unindexed_for")])?)
+        }
+        let args: Vec<str> = [project.clone()]
+        let filters=observation_filters(mut args,a,true)?
+        args.push(text(a,"unindexed_for"))
+        return nullable_list(rows(db,"SELECT $OBS FROM observations o WHERE $filters AND o.id>$cursor AND (o.embedding IS NULL OR coalesce(o.embedding_model,'')!=?${args.len()}) ORDER BY o.id LIMIT $limit",args)?)
+    }
+    if prompts {
+        let hits=ranked(db,a,project,q,40,false,true)?
+        return nullable_list(fused(db,a,project,hits,limit,false,true)?)
+    }
+    if q.trim()=="" && (text(a,"file")!="" || text(a,"concept")!="" || text(a,"session_id")!="" || text(a,"since")!="" || text(a,"until")!="") {
+        let args: Vec<str> = [project.clone()]
+        let filters=observation_filters(mut args,a,false)?
+        return nullable_list(rows(db,"SELECT ${projection(a)} FROM observations o WHERE $filters ORDER BY o.updated_at DESC,o.id DESC LIMIT $limit",args)?)
+    }
     if mode != "" { return nullable_list(ranked(db,a,project,q,limit,mode=="any",false)?) }
+    let hybrid = strategy=="hybrid" || !field(a,"embedding").is_null()
+    if hybrid || (strategy=="" && std.text.split_whitespace(q).len()>=4) {
+        let meaningful=keywords(q)
+        if meaningful!="" { q=meaningful }
+    }
     // Reserve ceil(limit/2) for full matches, then the 12 longest distinct terms.
     let distinct = Vec<str>.new()
     let seen = Set<str>.new()
     for w in terms(q,true) { if seen.insert(w.clone()) { distinct.push(w.clone()) } }
-    if distinct.len()==0 { return "[]" }
+    if distinct.len()==0 {
+        if hybrid { return array(fused(db,a,project,Vec<str>.new(),limit,false)?) }
+        return "[]"
+    }
     if distinct.len() > 12 {
         let top = Vec<str>.new()
         for i in 0..12 {
@@ -146,8 +234,17 @@ priv fn search(db: u64, a: std.json.Value, project: str, prompts: bool) -> str n
         }
         distinct = top
     }
-    let hits = ranked(db,a,project,q,(limit+1)/2,false,false)?
-    let partial = ranked(db,a,project,std.text.join(distinct," "),limit,true,false)?
-    merge_hits(mut hits,partial,limit)?
-    nullable_list(hits)
+    let depth = if hybrid { 20 } else { limit }
+    let hits = ranked(db,a,project,q,(depth+1)/2,false,false)?
+    let partial_terms=std.text.join(distinct," ")
+    if !hybrid && strategy=="" && std.text.split_whitespace(text(a,"query")).len()>=4 {
+        partial_terms=expanded(partial_terms)
+    }
+    let partial = ranked(db,a,project,partial_terms,depth,true,false)?
+    merge_hits(mut hits,partial,depth)?
+    if hybrid {
+        let extra=related(q)
+        if extra!="" { merge_hits(mut hits,ranked(db,a,project,extra,8,true,false)?,depth)? }
+    }
+    nullable_list(fused(db,a,project,hits,limit,false)?)
 }

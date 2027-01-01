@@ -3,7 +3,7 @@ namespace bloodmem
 priv fn export_data(db: u64, project: str) -> str needs { Native } fails { Error } {
     let args = [project.clone()]
     let sessions = rows(db,"SELECT $SESSION FROM sessions WHERE ?1='' OR id IN (SELECT id FROM sessions WHERE project=?1 UNION SELECT session_id FROM observations WHERE project=?1 UNION SELECT session_id FROM user_prompts WHERE project=?1) ORDER BY started_at",args)?
-    let obs = rows(db,"SELECT json_set($OBS,'$.pinned',json(iif(o.pinned,'true','false'))) FROM observations o WHERE ?1='' OR coalesce(nullif(o.project,''),(SELECT project FROM sessions WHERE id=o.session_id))=?1 ORDER BY o.id",args)?
+    let obs = rows(db,"SELECT json_patch($OBS,json_object('pinned',json(iif(o.pinned,'true','false')),'rule_history',json(o.rule_history))) FROM observations o WHERE ?1='' OR coalesce(nullif(o.project,''),(SELECT project FROM sessions WHERE id=o.session_id))=?1 ORDER BY o.id",args)?
     let prompts = rows(db,"SELECT json_patch($PROMPT,json_object('source_inbox_id',nullif(p.source_inbox_id,''))) FROM user_prompts p WHERE ?1='' OR coalesce(nullif(p.project,''),(SELECT project FROM sessions WHERE id=p.session_id))=?1 ORDER BY p.id",args)?
     let deleted = rows(db,r#"WITH tomb AS (SELECT t.*,coalesce(nullif(t.project,''),nullif(s.project,''),
         (SELECT project FROM sync_delete_tombstones WHERE entity='session' AND entity_key=t.session_id AND active=1)) owner
@@ -38,23 +38,35 @@ priv fn import_obs(db: u64, o: std.json.Value) -> str needs { Native } fails { E
         if timestamp(created) == std.i64.MIN { created = text(old,"created_at") }
         id = field(old,"id").encode()
     }
+    let details = evidence(o)?
+    let state = text(o,"rule_state")
+    if state!="" && state!="approved" && state!="dismissed" { fail Error { message: "invalid rule state" } }
+    let history=field(o,"rule_history")
+    if !history.is_null() {
+        if !history.is_array() || history.len()>128 { fail Error { message:"invalid rule history" } }
+        for i in 0..history.len() {
+            let t=(history.at(i) ?? std.json.Value.Null).as_i64() ?? 0
+            if t==0 || t>253402300799 || t< -253402300799 { fail Error { message:"invalid rule event" } }
+        }
+    }
     // Local AUTOINCREMENT identities never come from the backup.
     let _ = one(db,r#"INSERT INTO observations(id,sync_id,session_id,type,title,content,tool_name,project,scope,org,
-        topic_key,normalized_hash,revision_count,duplicate_count,last_seen_at,review_after,pinned,created_at,updated_at,deleted_at,superseded_by_sync_id)
+        topic_key,normalized_hash,revision_count,duplicate_count,last_seen_at,review_after,expires_at,pinned,created_at,updated_at,deleted_at,details,rule_state,rule_history,superseded_by_sync_id)
         VALUES(nullif(?2,''),?3,ifnull(?1->>'session_id',''),ifnull(?1->>'type',''),ifnull(?1->>'title',''),ifnull(?1->>'content',''),
         ?1->>'tool_name',?1->>'project',?4,?1->>'org',nullif(?5,''),?6,max(1,ifnull(?1->>'revision_count',1)),
-        max(1,ifnull(?1->>'duplicate_count',1)),?1->>'last_seen_at',?1->>'review_after',ifnull(?1->>'pinned',0),
-        ?7,ifnull(?1->>'updated_at',''),?1->>'deleted_at',coalesce(nullif(?1->>'superseded_by_sync_id',''),
+        max(1,ifnull(?1->>'duplicate_count',1)),?1->>'last_seen_at',?1->>'review_after',?1->>'expires_at',ifnull(?1->>'pinned',0),
+        ?7,ifnull(?1->>'updated_at',''),?1->>'deleted_at',nullif(?8,''),nullif(?9,''),?1->>'rule_history',coalesce(nullif(?1->>'superseded_by_sync_id',''),
         (SELECT superseded_by_sync_id FROM sync_delete_tombstones WHERE entity='observation' AND entity_key=?3)))
         ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,type=excluded.type,title=excluded.title,
         content=excluded.content,tool_name=excluded.tool_name,project=excluded.project,scope=excluded.scope,
         org=coalesce(excluded.org,org),topic_key=excluded.topic_key,normalized_hash=excluded.normalized_hash,
         revision_count=iif((?1->>'revision_count')>0,excluded.revision_count,revision_count),
         duplicate_count=iif((?1->>'duplicate_count')>0,excluded.duplicate_count,duplicate_count),
-        last_seen_at=excluded.last_seen_at,review_after=excluded.review_after,pinned=excluded.pinned,
+        last_seen_at=excluded.last_seen_at,review_after=excluded.review_after,expires_at=excluded.expires_at,pinned=excluded.pinned,
         created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,
+        details=excluded.details,rule_state=excluded.rule_state,rule_history=excluded.rule_history,embedding=NULL,embedding_model=NULL,embedding_created_at=NULL,
         superseded_by_sync_id=coalesce(nullif(?1->>'superseded_by_sync_id',''),superseded_by_sync_id,excluded.superseded_by_sync_id)"#,
-        [o.encode(),id.clone(),sync,normalize_scope(text(o,"scope")),topic(text(o,"topic_key")),digest(text(o,"content")),created])?
+        [o.encode(),id.clone(),sync,normalize_scope(text(o,"scope")),topic(text(o,"topic_key")),digest(text(o,"content")),created,details,state])?
     if id == "" { "insert" } else { "update" }
 }
 
@@ -161,11 +173,14 @@ priv fn import_data(db: u64, a: std.json.Value) -> str needs { Native } fails { 
             if name == "sessions" {
                 let id = text(v,"id")
                 let mode = text(v,"ownership_mode")
+                if field(v,"summary_auto").encode()=="true" && (mode!="project_owned" || text(v,"project").trim()=="") {
+                    fail Error { message:"automatic summary requires project ownership" }
+                }
                 if id.trim()=="" { fail Error { message: "import session: session id is required" } }
                 if v.get_view("directory") is .Some(d) && !d.is_str() { fail Error { message: "import session ${std.json.encode(id)}: directory must be a JSON string" } }
                 if mode != "" && mode != "shared" && mode != "project_owned" { fail Error { message: "import session $id: invalid session ownership mode ${std.json.encode(mode)}" } }
-                if one(db,r#"INSERT OR IGNORE INTO sessions(id,project,ownership_mode,directory,started_at,ended_at,summary)
-                    VALUES(?2,?3,coalesce(nullif(?4,''),'shared'),?5,?6,?1->>'ended_at',?1->>'summary') RETURNING id"#,
+                if one(db,r#"INSERT OR IGNORE INTO sessions(id,project,ownership_mode,directory,started_at,ended_at,summary,summary_auto)
+                    VALUES(?2,?3,coalesce(nullif(?4,''),'shared'),?5,?6,?1->>'ended_at',?1->>'summary',coalesce(?1->>'summary_auto',0)) RETURNING id"#,
                     [v.encode(),id,text(v,"project"),mode,text(v,"directory"),text(v,"started_at")])? != "" { ns += 1 }
             } else if name == "observations" {
                 let outcome = try { import_obs(db,v)? } catch {
@@ -183,6 +198,9 @@ priv fn import_data(db: u64, a: std.json.Value) -> str needs { Native } fails { 
             else if import_prompt(db,v)? { np += 1 }
         }
     }
+    // Imported local numeric IDs can change. Rebuild derived text only
+    // after observations and tombstones have their final local identities.
+    for sid in rows(db,"SELECT id FROM sessions WHERE summary_auto=1",[])? { refresh_summary(db,sid)? }
     "{\"sessions_imported\":$ns,\"observations_imported\":$ni,\"observations_updated\":$nu,\"observations_skipped_stale\":$stale,\"prompts_imported\":$np}"
 }
 
@@ -192,13 +210,15 @@ priv fn backup_row(name: str, v: std.json.Value) fails { Error } {
     if !v.is_object() { fail Error { message: "invalid backup row" } }
     let strings = match name {
         "sessions" => "id project ownership_mode started_at ended_at summary",
-        "observations" => "sync_id session_id type title content tool_name project scope org topic_key last_seen_at review_after superseded_by_sync_id created_at updated_at deleted_at",
+        "observations" => "sync_id session_id type title content tool_name project scope org topic_key last_seen_at review_after expires_at superseded_by_sync_id created_at updated_at deleted_at rule_state",
         _ => "sync_id session_id content project source_inbox_id created_at deleted_at",
     }
     for k in std.text.split_whitespace(strings) {
         if v.get_view(k) is .Some(value) && !value.is_null() && !value.is_str() { fail Error { message: "invalid $name field: $k" } }
     }
-    if name!="sessions" {
+    if name=="sessions" {
+        if v.get_view("summary_auto") is .Some(value) && !value.is_bool() { fail Error { message: "invalid summary_auto flag" } }
+    } else {
         for k in ["id","revision_count","duplicate_count"] {
             if v.get_view(k) is .Some(value) && !value.is_null() && value.as_i64() is .None { fail Error { message: "invalid $name field: $k" } }
         }

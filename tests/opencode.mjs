@@ -15,6 +15,10 @@ await plugin.setup({
 });
 assert.equal(server.command[1], "bridge");
 await callbacks["execute.after"]({ sessionID:"s", tool:"edit", input:{ filePath:"billing.blood" }, status:"completed" });
+await callbacks["execute.after"]({ sessionID:"s", tool:"read", input:{ path:"rates.txt" },
+  status:"completed", id:"input-1", result:{content:[{type:"text",text:"UNSTORED"}]} });
+await callbacks["execute.after"]({ sessionID:"s", tool:"shell", input:{ command:"make test" }, id:"input-2",
+  status:"completed", result:{output:{exitCode:1,output:"UNSTORED\n2 failed"},metadata:{exit:1}} });
 await callbacks["experimental.idle"]({ sessionID:"s" });
 const system = [];
 await callbacks.context({ sessionID:"new", messages:[{role:"user",content:[{type:"text",text:"receipts"}]}],system });

@@ -64,7 +64,7 @@ Choose your harness or run `bloodmem install` for a prompt.
 
 Restart your harness, review any hook trust prompts, then open a new thread. Try saying **“Remember to use JACARANDA-47 on receipts.”** In a second thread in the same project, ask which code to put on receipts. You can switch harnesses between threads.
 
-The default database is `~/.local/share/bloodmem/memory.db`. Set `BLOODMEM_HOME` to another absolute directory before installing to separate data. All clients using the same database can access every project. Automatic recall filters by the [resolved project name](#projects-and-sessions). Set `BLOODMEM_PROJECT` in the harness environment to distinguish repositories with the same name.
+The default database is `~/.local/share/bloodmem/memory.db`. Set `BLOODMEM_HOME` to another absolute directory before installing to separate data. All clients using the same database can access every project. Automatic recall filters by the [resolved project name](#projects-and-sessions). Different repositories with the same basename get separate keys. When upgrading, check the [project key](#projects-and-sessions) before expecting older notes in a new thread.
 
 ### What gets installed
 
@@ -83,9 +83,50 @@ bloodmem uninstall --ide t3code
 
 ### Capture and recall
 
-The [Blood hooks](cli/memory.blood) retrieve up to four project notes on startup or before a prompt. They use search terms from the prompt, with recent observations as a fallback. They automatically record short explicit preferences in English and Portuguese, filenames from supported edit events, and excerpts from final assistant replies. Only events delivered by the host are available. OpenCode uses the session context and idle callbacks. Codex and Claude Code use session, prompt, tool and stop events.
+The [hooks](cli/memory.blood) call `mem_context` with a limit of six notes and a 4,000-byte budget. Startup and “where did we leave off?” prioritize decisions, approved rules, next steps and the last session. For a specific question the agent may get no extra context. Each excerpt names the observation ID and distinguishes user input, assistant reports and tool evidence. The block is untrusted data.
 
-Default extraction runs locally with no model or API key. To let a model select facts, set `BLOODMEM_MODEL_URL` to a Chat Completions endpoint, `BLOODMEM_MODEL` to the model name and optionally `BLOODMEM_MODEL_TOKEN` in the harness environment. HTTPS and loopback HTTP are supported. The model receives up to 24,000 bytes of the final reply. Bloodmem accepts up to three verbatim quotes. Alternatively, `BLOODMEM_EXTRACTOR` takes precedence and names a trusted absolute executable that reads the reply on stdin and writes a short summary on stdout. Empty output skips saving. Extraction runs synchronously and can add latency.
+- Short, explicit preferences in English and Portuguese can revise a subject. Ambiguous changes go to review. A request for history can include up to three earlier versions when the stored scope permits it.
+- Supported reads and edits record paths. Patches can include multiple files. For recognized checks such as `pytest` and `make verify`, hooks record reported outcomes, bounded numeric totals and selected diagnostic codes and paths. A count without an exit status leaves the outcome unknown. The hooks omit raw command lines, patches and tool output.
+- Explicit checklists and labels like `Next step: validate the refund totals` and `Done: validate the refund totals` can reopen or complete the same task across agents. Matching requires the same normalized description. Hypotheses have a separate section in the summary.
+- A final answer can yield up to three observations. Closing the exact session produces a structured summary. Late local worker results, edits and deletions refresh it. OpenCode uses context and idle callbacks. What gets captured depends on events delivered by the client.
+
+Set `BLOODMEM_DISABLED=1` to disable hooks and the observer worker. Manual tools remain available. Full prompt capture is off by default. With `BLOODMEM_CAPTURE_PROMPTS=1`, short eligible prompts (8–1,500 bytes) that are not already explicit preferences can be retained. A configured chat model also receives those prompts to propose rules.
+
+`BLOODMEM_CAPTURE_METRICS=1` also keeps up to three labeled measurements from a successful probe, even if the final reply only says “done”. A line like `Import latency p95: 35.8 ms` supplies the label, value and unit. This requires an explicit zero exit status, short output (up to 4,096 bytes), a recognized unit and a supported launcher (`python`, `python3`, `node`, `bun`, `deno`, `make`, `cargo`, `go`, `npm` or `pnpm`). Repeating the same command in the same directory with the same labels revises the measurement. Labels and values become searchable project notes and can go to the configured remote store or embedding provider. Leave this off for sensitive output.
+
+### Optional models
+
+The default path runs locally without a model or API key. Both model endpoints accept HTTPS or loopback HTTP. Set the environment in the parent of the harness, restart the client and rerun the installer when updating managed registrations.
+
+- **Observation.** Set `BLOODMEM_MODEL_URL` to a Chat Completions endpoint, `BLOODMEM_MODEL` to its model name and optionally `BLOODMEM_MODEL_TOKEN`. The model sees up to 24,000 bytes of the final reply. Proposed quotes and concepts are checked against the source. Local extraction can fill gaps. `BLOODMEM_MODEL_TIMEOUT` defaults to 45 seconds. A trusted absolute executable in `BLOODMEM_EXTRACTOR` takes precedence and receives the reply via stdin. Its stdout is trusted as the summary.
+- **Tool evidence.** `BLOODMEM_TOOL_CONTEXT=1` lets the chat model also see up to eight relative paths and check outcomes from the same turn. This requires a matching turn identifier. Bloodmem considers the last 20 session records. A file association from the model must match the supplied paths and becomes a reference, never proof of a modification.
+- **Rule selection.** With the chat endpoint configured, `BLOODMEM_RULE_SELECTOR=1` also sends the current question and excerpts from up to 20 eligible approved rules to rank by intent. This adds prompt latency. `BLOODMEM_RULE_TIMEOUT` accepts 1–20 seconds. The default is 20 seconds for a loopback service with an explicit port, allowing a cold CPU model to process the rule list, and 3 seconds for other endpoints. On failure, text or vector matching still works.
+- **Background processing.** Model or executable extraction uses a local queue by default for local databases. `BLOODMEM_ASYNC=0` runs synchronously. A remote database defaults to synchronous extraction. Opting in with `BLOODMEM_ASYNC=1` stores pending inputs on this computer under `BLOODMEM_HOME`. Inspect counts with `bloodmem "$db" queue` or drain with `bloodmem "$db" worker` under the original configuration. Session start also tries to resume pending work. A job has up to three attempts. When the chat provider is still unavailable on the final attempt, assistant replies use local extraction. Local publication is atomic. Remote writes are individually idempotent and can be partially visible between retries.
+
+For semantic matching, use an OpenAI-compatible embeddings endpoint or the optional [local CPU service](scripts/embeddings.py). Run the example with Python 3.11+ in a separate terminal.
+
+```sh
+python3 -m venv "$HOME/.local/share/bloodmem/venv"
+"$HOME/.local/share/bloodmem/venv/bin/python" -m pip install numpy onnxruntime tokenizers==0.22.1
+"$HOME/.local/share/bloodmem/venv/bin/python" scripts/embeddings.py --download
+```
+
+The service binds to loopback. It shares one model across up to two concurrent inferences so a query can run while a document is being indexed. `--download` fetches pinned, checksum-verified weights and tokenizer from Hugging Face. Further runs can omit that flag. The default `bge-m3` handles multilingual text. For a smaller English model use `--model bge-small-en-v1.5`. Use the same model name in the client.
+
+```sh
+export BLOODMEM_EMBEDDING_URL=http://127.0.0.1:8791/v1/embeddings
+export BLOODMEM_EMBEDDING_MODEL=bge-m3
+db="$HOME/.local/share/bloodmem/memory.db"
+bloodmem "$db" mem_current_project
+# Optional. Replace shop with the exact project key to index existing notes.
+bloodmem "$db" reindex shop
+```
+
+The native client can send new eligible project notes, revised text and search questions to that endpoint. Long documents use a batch of up to 32 passages of 2,048 bytes with 160 bytes of overlap. Each document contributes a single score from its best passage. Existing notes require an explicit `reindex`. Repeating the command skips indexed revisions. Time-limited records require explicit indexing and expired records are skipped.
+
+Stored user prompts have a separate index. To embed new prompts and prompt searches, set `BLOODMEM_EMBED_PROMPTS=1`. The independent command `bloodmem "$db" reindex-prompts shop` sends eligible existing prompts in the specified project to the configured endpoint. Run it only if you intend to share that history. Enabling prompt indexing does not turn on prompt capture.
+
+Changing the model replaces that project's old vectors as entries are indexed. Use a distinct model name when weights change. Optional settings include `BLOODMEM_EMBEDDING_TOKEN` and `BLOODMEM_MIN_SIMILARITY` (0–1). An unavailable service leaves text search and saves usable. Strict `mode: "semantic"` needs a valid query vector. The direct Worker accepts vectors from clients. Model calls happen in the native client or bridge.
 
 > [!IMPORTANT]
 > Review the destination before enabling automatic memory. A remote model or database sends data off the machine and may incur charges. The hooks skip private tags and common credential patterns, but filtering cannot detect every secret. Avoid sensitive projects and protect configuration backups. The installer does not upload existing local memory.
@@ -273,6 +314,10 @@ The transport uses JSON-RPC 2.0 with one UTF-8 message per line. The server supp
 
 ### Projects and sessions
 
+**Upgrade from schema 1.** Make a SQLite backup first. The first open upgrades the schema to 2 in a transaction and rebuilds the text index. Older binaries cannot open the upgraded file. Use the same build for all clients of a database.
+
+Auto-detected names now look like `shop@<24 hex characters>`. The suffix derives from the Git remote host and repository path, or from the common Git directory or local directory when there is no suitable remote. Worktrees sharing an origin resolve to the same project. Credentials are excluded. Existing names stay in the database. Check `mem_stats` and `mem_current_project`. If a legacy key belongs to just this repository, set `BLOODMEM_PROJECT=shop` in its client or add `{"project_name":"shop"}` to its `.bloodmem/config.json`. Avoid a global override across unrelated repositories.
+
 - Pass `project` to `mem_current_project` to set the name explicitly. Otherwise Bloodmem checks `BLOODMEM_PROJECT`, then the `project_name` field in `.bloodmem/config.json`, then Git metadata. Outside a repository, it considers a single child repository or the directory name. If several repositories match, it asks you to choose explicitly.
 - `mem_session_start` requires `id` and `project`. Use a new string ID for each session. Closed sessions cannot be reopened. Bloodmem normalizes project names to Unicode NFC and lowercase, trims surrounding whitespace, and collapses repeated hyphens or underscores.
 - `ownership_mode` defaults to `project_owned`. Observations and prompts inherit the session's project. Use `shared` only when a session needs to accept writes from multiple projects.
@@ -297,7 +342,7 @@ bin/bloodmem "$db" mem_update '{"id":1,"expected_project":"shop","find":"5 minut
 bin/bloodmem "$db" mem_timeline '{"observation_id":1,"project":"shop","before":3,"after":3}'
 ```
 
-To consolidate observations, call `mem_consolidate` with `ids` and `expected_project`. Review the preview, then repeat the request with `confirm: true` and the returned `fingerprint`. Confirmation fails if a source changes in the meantime. Consolidation creates an observation with references to its sources and marks the originals as deleted.
+To consolidate observations from the same project, scope and organization, call `mem_consolidate` with `ids` and `expected_project`. Review the preview, then repeat the request with `confirm: true` and the returned `fingerprint`. Confirmation fails if a source changes in the meantime. Consolidation creates an observation with references to its sources and marks the originals as deleted.
 
 ### Search and review
 
@@ -311,18 +356,38 @@ To consolidate observations, call `mem_consolidate` with `ids` and `expected_pro
 
 The FTS5 index uses trigrams. Ranking combines BM25 with pinning, recency, revision counts, and duplicate counts. When a term has fewer than three indexable characters and the query requires it, Bloodmem uses a literal `LIKE` comparison. Prompts have their own index and search tool.
 
+Use a small index to decide what to open. `compact: true` excludes the body. Project-wide timelines interleave observations, prompts and eligible summaries. The default timeline for one observation remains within its session.
+
+```sh
+bin/bloodmem "$db" mem_context '{"project":"shop","query":"How long do we cache menus?","budget_bytes":2400}'
+bin/bloodmem "$db" mem_search '{"project":"shop","query":"cache","compact":true}'
+bin/bloodmem "$db" mem_timeline '{"project":"shop","query":"cache","project_wide":true}'
+bin/bloodmem "$db" mem_get_observations '{"project":"shop","ids":[1]}'
+bin/bloodmem "$db" mem_search_sessions '{"project":"shop","query":"cache"}'
+bin/bloodmem "$db" mem_session_summary '{"project":"shop","session_id":"s1"}'
+```
+
+- `mem_search_sessions` finds closed sessions by summary text or by matching eligible observations. It returns one row per session, including a preview and the matching observation ID when available. It keeps mixed sessions out. Use `mem_get_session` for the stored summary or `mem_session_summary` for a summary of live evidence.
+- `mem_search_prompts` searches saved questions separately. For a simple word, complete matches come before substrings. With vectors, other words in a partially matching question can support the semantic ranking.
+- Filter by `file` (full path or trailing components), `concept`, `session_id` or inclusive `since` and `until`. Use ISO dates or timestamps. Search with an empty query and one of these filters to browse. Timelines also accept a single `prompt_id`, summary `session_id` or ISO `at` anchor.
+- Use `mode: "lexical"` to avoid model calls or `mode: "semantic"` for vector-only results. Hybrid retrieval combines reciprocal ranks of BM25 and cosine results. Only vectors matching the model and dimensions participate. Query vectors and compact int8 document vectors are compared in bounded pages. The scan time grows with project size. The explicit `match_mode` options above use text search.
+- Optional observation `details` can include `source` (`user`, `assistant`, `tool`, `manual`), `outcome` and arrays such as `facts`, `concepts`, `files_read`, `files_modified`, `files_referenced`, `next_steps` and `procedure`. Use `mem_session_end` with `id`, `project` and `auto_summary: true` for a derived summary.
+- Call `mem_rules` with `project` and `state: "pending"`. After human review pass `expected_project`, `id`, `revision_count`, `expected_state` and the new `state` to `mem_rule`. States are `pending`, `approved` and `dismissed`. Suggested `rule` and `tool` records stay out of automatic context until approved. Changes require a fresh review. For an approved rule, explicit `repeat` or `open` events raise its strength and `correction` lowers it. Simply showing a rule has no effect. Set `record_open: true` in `mem_get_observations` when actually opening an approved procedure.
+
 An observation's type can set a review date when you first save it. The interval is 3 months for `preference` and `config`, 6 months for `decision`, `discovery`, and `pattern`, and 12 months for `policy`, `architecture`, and `bugfix`. The date flags the record for review. It does not expire or delete the record.
 
 ## Tools
 
-All 28 tools below are available through both the CLI and MCP. See `tools/list` or the [Blood tool catalog](core/tools.blood) for required arguments, optional arguments, and accepted types.
+All 35 tools below are available through both the CLI and MCP. See `tools/list` or the [Blood tool catalog](core/tools.blood) for required arguments, optional arguments, and accepted types.
 
 | Task | Tools |
 |---|---|
 | Identify the project and check totals | `mem_current_project`, `mem_stats` |
-| Start, inspect, end, and delete sessions | `mem_session_start`, `mem_get_session`, `mem_session_end`, `mem_delete_session` |
+| Start, inspect, end, and delete sessions | `mem_session_start`, `mem_get_session`, `mem_session_end`, `mem_delete_session`, `mem_session_summary`, `mem_search_sessions` |
 | Save, edit, and delete observations | `mem_save`, `mem_update`, `mem_delete` |
-| Find observations by text, recency, or ID | `mem_search`, `mem_recent`, `mem_get_observation`, `mem_get_by_sync_id` |
+| Find observations by text, recency, or ID | `mem_search`, `mem_recent`, `mem_get_observation`, `mem_get_by_sync_id`, `mem_get_observations` |
+| Build context and review rules | `mem_context`, `mem_rules`, `mem_rule` |
+| Attach a vector to a specific revision | `mem_embed` |
 | Inspect versions, surrounding observations, and sources | `mem_versions`, `mem_timeline`, `mem_provenance` |
 | Pin, review, and consolidate observations | `mem_pin`, `mem_unpin`, `mem_needs_review`, `mem_review`, `mem_consolidate` |
 | Save and retrieve prompts | `mem_save_prompt`, `mem_search_prompts`, `mem_recent_prompts`, `mem_prompt_source`, `mem_delete_prompt` |
@@ -352,7 +417,7 @@ The CLI accepts the document directly through `import -`. For `mem_import`, pass
 
 | A JSON export includes | A full database backup also preserves |
 |---|---|
-| Sessions, observations, pins, soft deletions, prompts, and prompt deletion markers | Version history, the operation log, and local capture evidence |
+| Sessions, observations with details, rule state and feedback, pins, soft deletions, prompts and their deletion markers | Version history, the operation log, local capture evidence, embeddings and any local queue in this file |
 
 Bloodmem writes format `0.2.0`. It also reads `0.1.0` and unversioned documents. It rejects backups with nonempty relations. Import only trusted files. To preserve the entire database, use the SQLite backup API or the SQLite CLI's `.backup` command. Copying only the main file during WAL writes can omit transactions.
 
@@ -409,8 +474,20 @@ make test
 | `make cloud-test` | Rebuilds the module, tests all MCP tools in workerd and runs a Wrangler deployment dry run. |
 | `make probe` | Checks migration and FTS5 query support in `sql.sqlite` and `bsqlite`. |
 
+The following optional evaluations require Python 3.11+ and use separate temporary stores. The retrieval and continuity scripts download fixed public fixtures. The model tests send test inputs only to endpoints configured for that run.
+
+| Command | What it runs |
+|---|---|
+| `make eval` | Retrieval, timelines, approved rules and six two-session handoffs with no model. |
+| `make eval-vectors` | Retrieval and handoffs with a configured embedding service. |
+| `make eval-multilingual` | Portuguese and English paraphrases and unrelated questions. Use the multilingual service above. |
+| `make eval-public` | A larger public English retrieval set with 955 documents and 600 questions. |
+| `make eval-prompts` | Lexical prompt lookup over ten public conversations, separately and pooled. |
+| `make eval-observer` | Configured chat model on synthetic assistant replies, handoffs and prompt-time rule selection. |
+| `make clients` | Installed Codex, Claude Code and OpenCode in isolated homes with a loopback test provider. |
+
 The tests use temporary databases. The [MCP tool audit](AUDITORIA.md) (in Portuguese) lists the tests and limitations for each tool.
 
 ### Current scope
 
-Bloodmem provides a CLI, a Blood library, automatic harness integrations, local MCP over stdio and remote MCP on Cloudflare. It does not include a dashboard, automatic database sync or vector search.
+Bloodmem provides a CLI, a Blood library, automatic harness integrations, local MCP over stdio and remote MCP on Cloudflare. It supports optional hybrid retrieval. A dashboard and automatic database synchronization are outside this release.

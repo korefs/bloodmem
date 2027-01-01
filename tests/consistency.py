@@ -96,7 +96,7 @@ class Consistency(unittest.TestCase):
         def catalog(path):
             with closing(sqlite3.connect(path)) as db, db:
                 self.assertEqual(db.execute("pragma journal_mode").fetchone()[0],"wal")
-                self.assertEqual(db.execute("pragma user_version").fetchone()[0],1)
+                self.assertEqual(db.execute("pragma user_version").fetchone()[0],2)
                 # Compare DDL tokens, including the tokenizer, column constraints,
                 # defaults and trigger timing.
                 return {name: sql.split() for name,sql in db.execute(

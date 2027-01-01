@@ -20,6 +20,7 @@ test: build
 	$(BLOOD) test
 	python3 tests/integration.py
 	python3 tests/harness.py
+	python3 tests/embedding_service.py
 	./tests/runtime.sh
 
 consistency: build
@@ -29,6 +30,28 @@ probe:
 	cd tests/probe && ../../scripts/blood 0.0.30 run
 
 verify: test consistency probe
+
+.PHONY: eval eval-vectors eval-multilingual eval-observer eval-public eval-prompts clients
+clients: build
+	python3 tests/clients.py --continuity
+eval: build
+	python3 tests/retrieval.py --check
+	python3 tests/continuity.py
+	python3 tests/continuity.py --brief
+eval-vectors: build
+	python3 tests/retrieval.py --check --vectors
+	python3 tests/continuity.py --vectors
+eval-multilingual: build
+	python3 tests/multilingual.py --vectors --check
+eval-observer: build
+	python3 tests/observer.py
+	python3 tests/continuity.py --model
+	python3 tests/retrieval.py --check --selector
+eval-public: build
+	python3 tests/public_retrieval.py --vectors --check
+eval-prompts: build
+	python3 tests/prompt_retrieval.py --check
+	python3 tests/prompt_retrieval.py --pooled --check
 
 .PHONY: cloud cloud-test
 cloud:

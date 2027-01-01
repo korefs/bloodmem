@@ -75,9 +75,11 @@ priv fn redact(s: str) -> str {
 }
 
 priv const MARKER: str = "... [truncated]"
+pub const CONTENT_BYTES: u64 = 50000
+
 priv fn stored(s: str) -> str {
     let v = redact(s)
-    if v.len() <= 50000 { v } else { "${v[0..v.floor_char_boundary(50000)]}$MARKER" }
+    if v.len() <= CONTENT_BYTES { v } else { "${clip(v,CONTENT_BYTES)}$MARKER" }
 }
 
 test "private_tags: nested mixed case" {

@@ -1,0 +1,269 @@
+namespace bloodmem
+
+pub const PASSAGE_BYTES: u64 = 2048
+pub const PASSAGE_STEP: u64 = 1888
+
+// Per-vector symmetric int8 quantization. Hex uses the same text-only SQLite
+// transport on native and Workers. The scale cancels in cosine similarity.
+priv fn vector(v: std.json.Value, model: str) -> Vec<u8> fails { Error } {
+    if !v.is_array() || v.len()<2 || v.len()>4096 || model.trim()=="" || model.len()>256 {
+        fail Error { message: "specify embedding_model and a vector of 2..4096 numbers" }
+    }
+    let peak = 0.0
+    let values = Vec<f64>.new()
+    for i in 0..v.len() {
+        let n = (v.at(i) ?? std.json.Value.Null).as_f64() ?? fail Error { message: "invalid embedding value" }
+        if !(std.f64.abs(n)<=1e30) { fail Error { message: "embedding out of range" } }
+        peak=std.f64.max(peak,std.f64.abs(n))
+        values.push(n)
+    }
+    if peak==0.0 { fail Error { message: "zero embedding" } }
+    let result = Vec<u8>.new()
+    for x in values { result.push((127.0+std.f64.round(x/peak*127.0)).to_u8()) }
+    result
+}
+
+// Preserve the single-vector format. Parts belong to the same revision and
+// are always replaced together. They never vote separately in the ranking.
+priv fn pack(a: std.json.Value) -> str fails { Error } {
+    let model=text(a,"embedding_model")
+    let first=vector(field(a,"embedding"),model)?
+    let packed=std.enc.hex_str(first)
+    let parts=field(a,"embedding_parts")
+    if parts.is_null() { return packed }
+    if !parts.is_array() || parts.len()<1 || parts.len()>31 {
+        fail Error { message:"expected 1..31 additional passage vectors" }
+    }
+    for i in 0..parts.len() {
+        let part=vector(parts.at(i) ?? std.json.Value.Null,model)?
+        if part.len()!=first.len() { fail Error { message:"passage dimension mismatch" } }
+        packed.push(":${std.enc.hex_str(part)}")
+    }
+    packed
+}
+
+pub fn validate_embedding(a: std.json.Value) fails { Error } {
+    let _ = pack(a)?
+}
+
+priv fn has_embedding(a: std.json.Value) -> bool {
+    !field(a,"embedding").is_null() || !field(a,"embedding_model").is_null() || !field(a,"embedding_parts").is_null()
+}
+
+priv fn embed(db: u64, a: std.json.Value, id: str, owner: str, revision: str, prompt: bool = false) -> str needs { Native } fails { Error } {
+    let kind=text(a,"entity_kind")
+    if kind!="" && kind!="prompt" && kind!="observation" { fail Error { message:"invalid embedding target" } }
+    let packed = pack(a)?
+    if prompt || kind=="prompt" {
+        if revision!="1" || owner=="" || one(db,"UPDATE user_prompts SET embedding=?,embedding_model=? WHERE id=? AND project=? RETURNING id",
+            ["q8:$packed",text(a,"embedding_model"),id.clone(),owner.clone()])?=="" {
+            fail Error { message:"missing, stale or out-of-project prompt" }
+        }
+        return "null"
+    }
+    if owner=="" || one(db,r#"UPDATE observations SET embedding=?,embedding_model=?,embedding_created_at=datetime('now')
+        WHERE id=? AND project=? AND deleted_at IS NULL AND (?5='' OR revision_count=?5) RETURNING id"#,
+        ["q8:$packed",text(a,"embedding_model"),id.clone(),owner.clone(),revision.clone()])?=="" {
+        fail Error { message: "missing, stale or out-of-project embedding target" }
+    }
+    "null"
+}
+
+priv fn cosine(a: [u8], b: [u8]) -> f64 {
+    let ab:i64=0
+    let aa:i64=0
+    let bb:i64=0
+    for i in 0..a.len() {
+        let x = a[i].to_i64()-127
+        let y = b[i].to_i64()-127
+        ab+=x*y
+        aa+=x*x
+        bb+=y*y
+    }
+    if aa==0 || bb==0 { return 0.0 }
+    ab.to_f64()/std.f64.sqrt((aa*bb).to_f64())
+}
+
+@derive(Copy)
+priv struct Neighbour { id: i64, score: f64, passage: u64, second: f64 }
+
+priv fn nearest(db: u64, a: std.json.Value, project: str, automatic: bool, prompts: bool) -> Vec<Neighbour> needs { Native } fails { Error } {
+    let q = vector(field(a,"embedding"),text(a,"embedding_model"))?
+    // Both paths rank the same candidates. Automatic context applies a
+    // separate, stricter relevance test to the resulting rows.
+    // A one- or two-word prompt lookup often has a much lower cosine than a
+    // full question. Keep positive candidates for explicit hybrid ranking.
+    let min_score = field(a,"min_similarity").as_f64() ?? if prompts && text(a,"mode")!="semantic" { 0.01 } else { 0.30 }
+    if min_score<0.0 || min_score>1.0 { fail Error { message: "min_similarity must be 0..1" } }
+    let args: Vec<str> = [project.clone()]
+    let table=if prompts { "user_prompts" } else { "observations" }
+    let filters=if prompts { "(?1='' OR o.project=?1)" } else { observation_filters(mut args,a,automatic)? }
+    args.push(text(a,"embedding_model"))
+    let best = Vec<Neighbour>.new()
+    let last:i64=0
+    loop {
+        // Only retrieve vector bytes for eligible rows. Keep at most one page in memory.
+        let page = rows(db,"SELECT o.id||':'||substr(o.embedding,4) FROM $table o WHERE $filters AND o.embedding_model=?${args.len()} AND o.id>$last AND typeof(o.embedding)='text' AND o.embedding LIKE 'q8:%' ORDER BY o.id LIMIT 256",args)?
+        for raw in page {
+            let at = raw.find(":") ?? fail Error { message: "invalid vector record" }
+            last = (parse(raw[0..at].clone())?).as_i64() ?? fail Error { message: "invalid vector ID" }
+            let score = -1.0
+            let second = -1.0
+            let passage:u64=0
+            let parts=raw[at+1..].clone().split(":")
+            for i in 0..parts.len() {
+                let part=parts[i]
+                if part.len()!=q.len()*2 { continue }
+                let v = std.enc.hex_decode_vec(part) ?? continue
+                let current=cosine(q,v)
+                if current>score { second=score; score=current; passage=i }
+                else { second=std.f64.max(second,current) }
+            }
+            if score>=min_score { best.push(Neighbour { id:last,score,passage,second }) }
+        }
+        best.sort_by({ (x: Neighbour,y: Neighbour) -> Ordering =>
+            if x.score>y.score { .Less } else if x.score<y.score { .Greater } else { y.id.cmp(x.id) }
+        })
+        if best.len()>40 { best.truncate(40) }
+        if page.len()<256 { break }
+    }
+    best
+}
+
+@derive(Copy)
+priv struct Vote { id:i64, score:f64, similarity:f64 = -1.0, position:u64 = 0, passage:u64 = 0 }
+
+priv fn historical(query: str) -> bool {
+    let q=" ${std.text.lower(query)} "
+    for past in [" originally "," original "," initially "," previous "," previously "," prior "," used to "," old "," antig"," anterior"," antes "," primeiro "," primeira "," history "," historical "," histórico "," mudança"," changed "," compare "] {
+        if q.contains(past) { return true }
+    }
+    false
+}
+
+priv fn replacement(s: str) -> bool {
+    for marker in ["replaces ","supersedes ","instead of ","no longer ","replaced by ","switched to ","migrated to ","changed from ","raised from ","down from ","up from ","goes from ",", not the "," is retired","agora usamos ","substitui ","substituído por ","em vez de ","não mais ","deixamos de ","mudou de ","passou de ","no lugar de "] {
+        if s.contains(marker) { return true }
+    }
+    false
+}
+
+// A correction competes only with nearby hits that mention the same subject.
+// Explicit queries about the prior state keep the original ranking.
+priv fn prefer_revisions(db: u64, query: str, mut votes: Vec<Vote>) needs { Native } fails { Error } {
+    if votes.len()<2 || historical(query) { return }
+    let ids=Vec<str>.new()
+    for i in 0..std.num.min<u64>(votes.len(),8) { ids.push("${votes[i].id}") }
+    let candidates=rows(db,r#"SELECT json_object('id',id,'title',title,'body',substr(content,1,1600),'changed',revision_count>1)
+        FROM observations WHERE id IN (SELECT value FROM json_each(?))
+        AND type IN ('decision','change','preference','architecture','config','policy')"#,[array(ids)])?
+    let terms=std.text.split_whitespace(keywords(query))
+    for raw in candidates {
+        let hit=parse(raw)?
+        let title=std.text.lower(text(hit,"title"))
+        let body=std.text.lower(text(hit,"body"))
+        if field(hit,"changed").encode()!="1" && !replacement("$title $body") { continue }
+        let overlap:u64=0
+        let mentions=false
+        for word in terms {
+            if title.contains(word) { mentions=true }
+            if title.contains(word) || body.contains(word) { overlap+=1; continue }
+            for other in std.text.split_whitespace(related(word)) {
+                if title.contains(other) { mentions=true; overlap+=1; break }
+            }
+        }
+        if !mentions || overlap*2<terms.len() { continue }
+        let id=field(hit,"id").as_i64() ?? continue
+        for v in mut votes {
+            if v.id==id { v.score*=1.45 }
+        }
+    }
+}
+
+// Weighted reciprocal rank fusion keeps exact identifiers competitive even
+// when embeddings are unavailable for part of the project.
+priv fn fused(db: u64, a: std.json.Value, project: str, lexical: Vec<str>, limit: u64, automatic: bool, prompts: bool = false) -> Vec<str> needs { Native } fails { Error } {
+    let mode=text(a,"mode")
+    if mode!="" && mode!="hybrid" && mode!="semantic" && mode!="lexical" { fail Error { message:"invalid search mode" } }
+    let use_model=mode!="lexical" && (!field(a,"embedding").is_null() || mode=="semantic" || text(a,"embedding_model")!="")
+    let vectors = if use_model { nearest(db,a,project,automatic,prompts)? } else { Vec<Neighbour>.new() }
+    let votes=Vec<Vote>.new()
+    let q = text(a,"query")
+    let words=std.text.split_whitespace(q).len()
+    let identifier = words==1 || (words<=3 && (q.contains("_") || q.contains("/") || q.contains(".")))
+    let m3=std.text.lower(text(a,"embedding_model")).contains("bge-m3")
+    if mode!="semantic" {
+        let best=0.0
+        for i in 0..lexical.len() {
+            let hit=parse(lexical[i])?
+            let id=field(hit,"id").as_i64() ?? continue
+            let score=if identifier { 1.45 } else if m3 && !prompts { 1.0 } else { 1.30 }
+            // BM25's absolute scale changes between projects and queries.
+            if !identifier && vectors.len()>0 {
+                let rank=std.f64.abs(field(hit,"rank").as_f64() ?? 0.0)
+                if i==0 { best=rank }
+                let weight:f64=if m3 { 0.75 } else { 0.5 }
+                if best>0.0 { score*=1.0-weight+weight*std.f64.min(1.0,rank/best) }
+            }
+            votes.push(Vote { id,score:score/(8.0+i.to_f64()),position:i })
+        }
+    }
+    for i in 0..vectors.len() {
+        let v = vectors[i]
+        let score=1.0/(8.0+i.to_f64())
+        // A weak word match on a distant neighbour should not displace a
+        // near-exact paraphrase. Compare within one model and one query.
+        if !identifier && mode!="semantic" {
+            score*=std.f64.max(0.25,1.0-4.0*(vectors[0].score-v.score))
+        }
+        let found=for vote in mut votes {
+            if vote.id==v.id { vote.score+=score; vote.similarity=v.score; vote.passage=v.passage; break true }
+        } else { false }
+        if !found { votes.push(Vote {id:v.id,score,similarity:v.score,passage:v.passage,position:lexical.len()}) }
+    }
+    // An incomplete text match is only supporting evidence for a semantic
+    // candidate. Never admit a prompt solely because one term matched.
+    if prompts && mode!="semantic" && vectors.len()>0 && words>1 && words<=16 {
+        let pos:u64=0
+        for raw in ranked(db,a,project,q,40,true,true)? {
+            let id=field(parse(raw)?,"id").as_i64() ?? continue
+            let full=for vote in mut votes {
+                if vote.id!=id { continue }
+                if vote.position<lexical.len() { break true }
+                vote.score+=1.0/(3.0*(8.0+pos.to_f64()))
+                break false
+            } else { false }
+            if !full { pos+=1 }
+        }
+    }
+    if !prompts && mode!="semantic" && !identifier { prefer_revisions(db,q,mut votes)? }
+    votes.sort_by({ (x: Vote,y: Vote) -> Ordering =>
+        if x.score>y.score { .Less } else if x.score<y.score { .Greater } else { y.id.cmp(x.id) }
+    })
+    if !use_model {
+        let result=Vec<str>.new()
+        for vote in votes {
+            if result.len()>=limit { break }
+            result.push(lexical[vote.position].clone())
+        }
+        return result
+    }
+    let ids = Vec<str>.new()
+    // Measure the winner's lead over the closest competing passage. A
+    // solitary vector has no comparison and gets no confidence adjustment.
+    let margin=0.0
+    if automatic && vectors.len()>0 {
+        let next=vectors[0].second
+        if vectors.len()>1 { next=std.f64.max(next,vectors[1].score) }
+        if next>=0.0 { margin=vectors[0].score-next }
+    }
+    for vote in votes {
+        if ids.len()>=limit { break }
+        let sim = if vote.similarity<0.0 { "null" } else { std.json.Value.from_f64(vote.similarity).encode() }
+        let lead=if margin>0.0 && vote.id==vectors[0].id { std.json.Value.from_f64(margin).encode() } else { "null" }
+        ids.push("[${vote.id},${std.json.Value.from_f64(vote.score).encode()},$sim,${vote.passage},$lead]")
+    }
+    let body=if prompts { PROMPT } else { projection(a) }
+    let table=if prompts { "user_prompts p ON p.id" } else { "observations o ON o.id" }
+    rows(db,"SELECT json_patch($body,json_object('score',j.value->>1,'similarity',j.value->>2,'passage',nullif(j.value->>3,0),'margin',j.value->>4)) FROM json_each(?) j JOIN $table=(j.value->>0) ORDER BY j.key",[array(ids)])?
+}

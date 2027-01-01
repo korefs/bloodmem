@@ -1,0 +1,109 @@
+namespace bloodmem
+
+pub fn clip(s: str, max: u64) -> str {
+    if s.len()<=max { s.clone() } else { s[0..s.floor_char_boundary(max)].clone() }
+}
+
+pub fn sensitive(s: str) -> bool {
+    let lower = std.text.ascii_lower_str(s)
+    for key in ["<private","</private","<bloodmem","</bloodmem","<think","<analysis","<reasoning","bearer ","bearer\t","password","passwd","secret","api_key","api-key","apikey","private key","ghp_","github_pat_","akia","xoxb-","postgres://","postgresql://","otpauth://"] {
+        if lower.contains(key) { return true }
+    }
+    if lower.contains("=") || lower.contains(":") {
+        let flat=std.text.join(std.text.split_whitespace(lower),"").replace("\"","").replace("'","")
+        for key in ["authorization:","cookie:","token=","token:","senha=","senha:","apikey=","apikey:"] {
+            if flat.contains(key) { return true }
+        }
+    }
+    // Match a key prefix at a token boundary, not inside "task-12".
+    let pos:u64=0
+    loop {
+        let at=lower.find_from("sk-",pos) ?? break
+        if at==0 || !std.text.is_ascii_alnum(std.bytes.of_str(lower)[at-1]) { return true }
+        pos=at+3
+    }
+    // Measure runs of token characters, not the byte length of a word.
+    // Sentences in languages without spaces regularly exceed 48 bytes.
+    let run:u64=0
+    for c in std.bytes.of_str(s) {
+        if std.text.is_ascii_alnum(c) || c==45 || c==95 || c==43 || c==61 {
+            run+=1
+            if run>=48 { return true }
+        } else { run=0 }
+    }
+    if s.contains("://") && s.contains("@") {
+        for w in std.text.split_whitespace(s) {
+            if w.contains("://") && w.contains("@") { return true }
+        }
+    }
+    false
+}
+
+priv fn add_excerpt(mut lines: Vec<str>, s: str) {
+    if s=="" || lines.len()>=4 || sensitive(s) { return }
+    let entry = clip(s,320)
+    if !lines.contains(entry) { lines.push(entry) }
+}
+
+// Bound each category independently so a run of tool events cannot evict a decision.
+priv fn session_summary(db: u64, sid: str, project: str) -> str needs { Native } fails { Error } {
+    if project=="" || one(db,"SELECT 1 FROM sessions WHERE id=? AND project=?",[sid.clone(),project.clone()])?=="" {
+        fail Error { message: "session not found in project" }
+    }
+    let args = [sid.clone(),project.clone()]
+    let request = Vec<str>.new()
+    for raw in rows(db,"SELECT content FROM user_prompts WHERE session_id=? AND project=? ORDER BY id DESC LIMIT 2",args)? {
+        add_excerpt(mut request,raw)
+    }
+    let investigated = Vec<str>.new()
+    let learned = Vec<str>.new()
+    let hypotheses = Vec<str>.new()
+    let completed = Vec<str>.new()
+    let decisions = Vec<str>.new()
+    let checks = Vec<str>.new()
+    let next = Vec<str>.new()
+    let refs = Vec<str>.new()
+    let columns=r#"SELECT json_object('id',id,'type',type,'title',title,'content',content,'details',json(details),
+            'topic_key',topic_key,'updated_at',updated_at,'rule_state',rule_state)
+        FROM (SELECT id,type,title,content,details,topic_key,updated_at,rule_state,row_number() OVER(PARTITION BY type ORDER BY updated_at DESC,id DESC) pos
+          FROM observations o WHERE session_id=? AND project=? AND deleted_at IS NULL"#
+    let notes = rows(db,"$columns $ELIGIBLE) WHERE pos<=5 ORDER BY updated_at DESC,id DESC LIMIT 40",args)?
+    let superseded=prior_claims(notes)?
+    for raw in notes {
+        let o = parse(raw)?
+        let body = text(o,"content")
+        if sensitive(body) || superseded.contains(field(o,"id").encode()) { continue }
+        let info = field(o,"details")
+        refs.push(field(o,"id").encode())
+        match text(o,"type") {
+            "decision" | "policy" | "preference" | "architecture" | "rule" | "tool" => add_excerpt(mut decisions,body),
+            "read" | "investigation" => add_excerpt(mut investigated,body),
+            "verification" | "failure" => add_excerpt(mut checks,body),
+            "hypothesis" => { add_excerpt(mut hypotheses,body); continue }
+            "discovery" | "pattern" => add_excerpt(mut learned,body),
+            "next_step" | "pending" => add_excerpt(mut next,body),
+            _ => add_excerpt(mut completed,body),
+        }
+        for key in ["next_steps","investigated","learned","completed"] {
+            let entries = field(info,key)
+            for i in 0..entries.len() {
+                let item = (entries.at(i) ?? continue).as_str() ?? continue
+                match key {
+                    "next_steps" => add_excerpt(mut next,item),
+                    "investigated" => add_excerpt(mut investigated,item),
+                    "learned" => add_excerpt(mut learned,item),
+                    _ => add_excerpt(mut completed,item),
+                }
+            }
+        }
+    }
+    "{\"request\":${std.json.encode(request)},\"investigated\":${std.json.encode(investigated)},\"learned\":${std.json.encode(learned)},\"hypotheses\":${std.json.encode(hypotheses)},\"decisions\":${std.json.encode(decisions)},\"completed\":${std.json.encode(completed)},\"checks\":${std.json.encode(checks)},\"next_steps\":${std.json.encode(next)},\"observation_ids\":${array(refs)}}"
+}
+
+// Late worker completions, revisions and deletes must update derived text as well.
+priv fn refresh_summary(db: u64, sid: str) needs { Native } fails { Error } {
+    let owner = one(db,"SELECT project FROM sessions WHERE id=? AND summary_auto=1",[sid.clone()])?
+    if owner=="" { return }
+    let body = session_summary(db,sid,owner)?
+    let _ = one(db,"UPDATE sessions SET summary=? WHERE id=?",[body,sid.clone()])?
+}

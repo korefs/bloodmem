@@ -9,12 +9,19 @@ priv fn catalog() -> Vec<Tool> {
     list.push(Tool {name:"mem_current_project",description:"Resolve an explicit project name or use the host default.",required:"",optional:"project"})
     list.push(Tool {name:"mem_session_start",description:"Register a session for an explicit project. Default ownership is project_owned.",required:"id project",optional:"directory ownership_mode project_provenance"})
     list.push(Tool {name:"mem_get_session",description:"Read a session by its string id.",required:"id"})
-    list.push(Tool {name:"mem_session_end",description:"Close a session.",required:"id",optional:"summary"})
+    list.push(Tool {name:"mem_session_end",description:"Close a session. Supply summary or use auto_summary with project.",required:"id",optional:"summary auto_summary project"})
+    list.push(Tool {name:"mem_session_summary",description:"Summarize live evidence for a session, including decisions, checks, next steps and source IDs.",required:"session_id project"})
+    list.push(Tool {name:"mem_search_sessions",description:"Find closed session summaries by text or matching observation. Empty query lists recent summaries. Use the session ID with mem_timeline or mem_get_session.",required:"project query",optional:"limit mode embedding embedding_model min_similarity"})
     list.push(Tool {name:"mem_delete_session",description:"Delete a session and prompts only if no observations remain.",required:"id"})
-    list.push(Tool {name:"mem_save",description:"Save an observation in a registered session. topic_key updates an existing subject.",required:"session_id title content",optional:"type project scope org topic_key tool_name operation_id project_provenance"})
+    list.push(Tool {name:"mem_save",description:"Save a session observation. topic_key revises an existing subject. Optional details include facts, concepts, files_read and files_modified as lists.",required:"session_id title content",optional:"type project scope org topic_key tool_name operation_id details project_provenance embedding embedding_model embedding_parts"})
+    list.push(Tool {name:"mem_embed",description:"Attach vectors to an observation revision or an immutable prompt (entity_kind=prompt, revision_count=1). Additional passages must use the same model and dimensions.",required:"id expected_project revision_count embedding embedding_model",optional:"embedding_parts entity_kind"})
     list.push(Tool {name:"mem_get_by_sync_id",description:"Resolve a live observation reference by sync_id.",required:"sync_id"})
     list.push(Tool {name:"mem_get_observation",description:"Read a live observation by numeric id.",required:"id"})
-    list.push(Tool {name:"mem_search",description:"Search observations. Omitting project searches all projects. match_mode accepts all or any.",required:"query",optional:"project type scope org match_mode limit"})
+    list.push(Tool {name:"mem_search",description:"Find observations. Use compact=true for a short index, mem_timeline for context, then mem_get_observations for details. Omitted project searches all. Match all/any or use mode lexical, hybrid or semantic. Filter by file, concept and inclusive since/until dates.",required:"query",optional:"project type scope org match_mode limit compact file concept since until session_id mode embedding embedding_model min_similarity unindexed_for after_id"})
+    list.push(Tool {name:"mem_get_observations",description:"Fetch up to 20 live observations in project order as requested. Set record_open only when using an approved rule or procedure.",required:"project ids",optional:"record_open"})
+    list.push(Tool {name:"mem_context",description:"Build a bounded handoff with sources. Omit query to resume. Optional rule_ids selects up to three approved rules, respecting project and filters. Read full notes via mem_get_observations.",required:"project",optional:"query limit budget_bytes file concept since until type session_id mode embedding embedding_model min_similarity rule_ids"})
+    list.push(Tool {name:"mem_rules",description:"List preferences, suggested rules and tools by project and strength. State can be pending, approved or dismissed.",required:"project",optional:"state limit"})
+    list.push(Tool {name:"mem_rule",description:"Only with user approval, set a specific revision to approved, dismissed or pending. Use expected_state for concurrency. Feedback on approved rules can set event to repeat, correction, open or shown.",required:"expected_project id revision_count state",optional:"expected_state event"})
     list.push(Tool {name:"mem_versions",description:"Read immutable snapshots oldest first, including after soft deletion.",required:"id"})
     list.push(Tool {name:"mem_update",description:"Edit a record or replace all literal matches using find and replace.",required:"id expected_project",optional:"title type content find replace scope project topic_key"})
     list.push(Tool {name:"mem_delete",description:"Soft delete by default. hard_delete permanently removes the record and history.",required:"id expected_project",optional:"hard_delete"})
@@ -22,14 +29,14 @@ priv fn catalog() -> Vec<Tool> {
     list.push(Tool {name:"mem_unpin",description:"Remove a pin.",required:"id expected_project"})
     list.push(Tool {name:"mem_review",description:"Reset the review date for an observation.",required:"id expected_project"})
     list.push(Tool {name:"mem_consolidate",description:"Preview merged sources. Confirm with the returned fingerprint to replace sources.",required:"ids expected_project",optional:"confirm fingerprint title content type topic_key"})
-    list.push(Tool {name:"mem_save_prompt",description:"Save a prompt with optional inbox identity.",required:"session_id content",optional:"project source_inbox_id project_provenance"})
-    list.push(Tool {name:"mem_search_prompts",description:"Search stored prompts.",required:"query",optional:"project limit"})
+    list.push(Tool {name:"mem_save_prompt",description:"Save a prompt with optional inbox identity and vectors.",required:"session_id content",optional:"project source_inbox_id project_provenance embedding embedding_model embedding_parts"})
+    list.push(Tool {name:"mem_search_prompts",description:"Search stored prompts by text, hybrid or semantic similarity. Prompts are separate from automatic context.",required:"query",optional:"project limit mode embedding embedding_model min_similarity unindexed_for after_id"})
     list.push(Tool {name:"mem_delete_prompt",description:"Permanently delete a prompt and retain its deletion identity.",required:"id"})
     list.push(Tool {name:"mem_recent",description:"Recent live observations.",required:"",optional:"project scope limit"})
     list.push(Tool {name:"mem_recent_prompts",description:"Recent prompts.",required:"",optional:"project limit"})
     list.push(Tool {name:"mem_needs_review",description:"Observations due for review.",required:"",optional:"project limit"})
     list.push(Tool {name:"mem_prompt_source",description:"Preview an exact live or deleted prompt source.",required:"sync_id"})
-    list.push(Tool {name:"mem_timeline",description:"Read neighboring observations from the same session.",required:"observation_id",optional:"project before after"})
+    list.push(Tool {name:"mem_timeline",description:"Around observation_id within a session, or use project with project_wide=true for a compact chronology including prompts and summaries. Other project anchors: query, at (ISO date), prompt_id or session_id.",required:"",optional:"observation_id project before after project_wide query at prompt_id session_id mode embedding embedding_model min_similarity"})
     list.push(Tool {name:"mem_stats",description:"Count sessions, live observations and prompts.",required:"",optional:"project"})
     list.push(Tool {name:"mem_export",description:"Export a JSON backup, including soft deleted records.",required:"",optional:"project"})
     list.push(Tool {name:"mem_import",description:"Merge a Bloodmem JSON backup atomically.",required:"data"})
@@ -39,12 +46,26 @@ priv fn catalog() -> Vec<Tool> {
 priv fn argument_type(tool: str, key: str) -> str {
     if key=="id" && !tool.contains("session") { return "integer" }
     match key {
-        "limit" | "observation_id" | "before" | "after" => "integer",
-        "confirm" | "hard_delete" => "boolean",
-        "ids" => "array",
-        "data" | "project_provenance" => "object",
+        "limit" | "observation_id" | "prompt_id" | "before" | "after" | "budget_bytes" | "revision_count" | "after_id" => "integer",
+        "min_similarity" => "number",
+        "confirm" | "hard_delete" | "auto_summary" | "compact" | "project_wide" | "record_open" => "boolean",
+        "ids" | "embedding" | "embedding_parts" | "rule_ids" => "array",
+        "data" | "details" | "project_provenance" => "object",
         _ => "string",
     }
+}
+
+priv fn evidence_schema() -> str {
+    let fields = Vec<str>.new()
+    fields.push(r#""source":{"type":"string","enum":["user","assistant","manual","tool"]}"#)
+    fields.push(r#""outcome":{"type":"string","enum":["passed","failed","completed","unknown"]}"#)
+    for key in ["check_id","turn_key"] {
+        fields.push("\"$key\":{\"type\":\"string\",\"pattern\":\"^[a-fA-F0-9]{24}$$\"}")
+    }
+    for key in std.text.split_whitespace(EVIDENCE_LISTS) {
+        fields.push("\"$key\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"string\"}}")
+    }
+    ",\"properties\":{${std.text.join(fields,",")}},\"additionalProperties\":false"
 }
 
 pub fn tools() -> str {
@@ -53,7 +74,10 @@ pub fn tools() -> str {
         let properties = Vec<str>.new()
         for key in std.text.split_whitespace("${t.required} ${t.optional}") {
             let kind = argument_type(t.name,key)
-            let extra = if kind=="array" { ",\"items\":{\"type\":\"integer\"}" } else { "" }
+            let extra = if key=="embedding" { ",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":4096" }
+                else if key=="embedding_parts" { ",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":4096},\"minItems\":1,\"maxItems\":31" }
+                else if key=="details" { evidence_schema() }
+                else if kind=="array" { ",\"items\":{\"type\":\"integer\"}" } else { "" }
             properties.push("\"$key\":{\"type\":\"$kind\"$extra}")
         }
         let required = std.json.encode(std.text.split_whitespace(t.required))
@@ -74,6 +98,7 @@ pub fn validate(tool: str, a: std.json.Value) fails { Error } {
             if a.get_view(key) is .Some(v) {
                 let ok = match argument_type(tool,key) {
                     "integer" => v.as_i64() is .Some(_),
+                    "number" => v.is_number(),
                     "array" => v.is_array(),
                     "boolean" => v.is_bool(),
                     "object" => v.is_object(),

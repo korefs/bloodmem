@@ -37,6 +37,8 @@ priv fn consolidate(db: u64, a: std.json.Value) -> str needs { Native } fails { 
     if sources.len()!=ids.len() { fail Error { message: "consolidate source missing or already deleted" } }
     let newest = parse(sources[0])?
     let project = canonical(text(newest,"project"))?
+    let area = normalize_scope(text(newest,"scope"))
+    let org = text(newest,"org")
     let titles = Vec<str>.new()
     let contents = Vec<str>.new()
     let links = Vec<str>.new()
@@ -44,6 +46,9 @@ priv fn consolidate(db: u64, a: std.json.Value) -> str needs { Native } fails { 
     for row in sources {
         let o = parse(row)?
         if canonical(text(o,"project"))? != project { fail Error { message: "consolidate sources span multiple projects" } }
+        if normalize_scope(text(o,"scope"))!=area || text(o,"org")!=org {
+            fail Error { message: "consolidate sources span multiple scopes or organizations" }
+        }
         let sync = text(o,"sync_id")
         titles.push(text(o,"title"))
         contents.push(text(o,"content"))
@@ -64,19 +69,22 @@ priv fn consolidate(db: u64, a: std.json.Value) -> str needs { Native } fails { 
     let typ = text(a,"type")
     if typ=="" { typ = text(newest,"type") }
     let sid = text(newest,"session_id")
-    let area = normalize_scope(text(newest,"scope"))
     let key = topic(text(a,"topic_key"))
     let survivor = one(db,"SELECT json_object('SessionID',?,'Title',?,'Content',?,'Type',?,'Scope',?,'Project',?,'TopicKey',?)",
         [sid.clone(),title.clone(),body.clone(),typ.clone(),area.clone(),project.clone(),key.clone()])?
+    if org!="" { survivor=one(db,"SELECT json_set(?,'$.Org',?)",[survivor,org.clone()])? }
     let ordered = rows(db,"SELECT json_set($OBS,'$.pinned',json(iif(pinned,'true','false'))) FROM observations o WHERE $where_clause ORDER BY id",list)?
     let payload = go_json("{\"Version\":\"consolidate:v2\",\"Sources\":${array(ordered)},\"Survivor\":$survivor}")
     let fp = std.enc.hex_str(std.crypto.sha256(payload))
     if field(a,"confirm").encode() != "true" { return "{\"survivor\":$survivor,\"fingerprint\":\"$fp\"}" }
     if text(a,"fingerprint") != fp { fail Error { message: "consolidate sources changed since plan; re-plan required" } }
     let hash = digest(body)
-    let id = one(db,r#"INSERT INTO observations(sync_id,session_id,type,title,content,tool_name,project,scope,topic_key,normalized_hash,last_seen_at)
-        VALUES('obs-'||lower(hex(randomblob(8))),?,?,?,?,'mem_consolidate',?,?,nullif(?,''),?,datetime('now')) RETURNING id"#,
-        [sid,typ,title,body,project,area,key,hash])?
+    let id = one(db,r#"INSERT INTO observations(sync_id,session_id,type,title,content,tool_name,project,scope,org,topic_key,normalized_hash,last_seen_at)
+        VALUES('obs-'||lower(hex(randomblob(8))),?,?,?,?,'mem_consolidate',?,?,nullif(?,''),nullif(?,''),?,datetime('now')) RETURNING id"#,
+        [sid,typ,title,body,project,area,org,key,hash])?
     let _ = one(db,"UPDATE observations SET deleted_at=$NOW,updated_at=$NOW,superseded_by_sync_id=(SELECT sync_id FROM observations WHERE id=?) WHERE id IN (SELECT value FROM json_each(?))",[id.clone(),ids.encode()])?
+    for session_id in rows(db,"SELECT DISTINCT session_id FROM observations WHERE id IN (SELECT value FROM json_each(?))",[ids.encode()])? {
+        refresh_summary(db,session_id)?
+    }
     record(db,"SELECT $OBS FROM observations o WHERE id=?",id)?
 }

@@ -34,6 +34,14 @@ priv fn prompt_source(db: u64, sync: str) -> str needs { Native } fails { Error 
 }
 
 priv fn timeline(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let anchors: u64=0
+    for key in ["observation_id","prompt_id","session_id","query","at"] {
+        if a.get_view(key) is .Some(_) { anchors+=1 }
+    }
+    if anchors!=1 { fail Error { message: "specify exactly one timeline anchor" } }
+    if field(a,"observation_id").is_null() || field(a,"project_wide").encode()=="true" {
+        return project_timeline(db,a,project)?
+    }
     let id = field(a,"observation_id").encode()
     let focus = one(db,"SELECT $OBS FROM observations o WHERE id=? AND deleted_at IS NULL",[id.clone()])?
     if focus=="" { fail Error { message: "observation not found" } }
@@ -56,9 +64,112 @@ priv fn timeline(db: u64, a: std.json.Value, project: str) -> str needs { Native
     let count = one(db,"SELECT count(*) FROM observations WHERE $filter",[sid.clone(),std.json.encode(matches)])?
     let args = [sid,std.json.encode(matches),id]
     let entry = "json_set(json_remove($OBS,'$.sync_id','$.org','$.review_after'),'$.is_focus',json('false'))"
-    let n = positive(a,"before",5)
-    let m = positive(a,"after",5)
+    let n = std.num.min<u64>(positive(a,"before",5),50)
+    let m = std.num.min<u64>(positive(a,"after",5),50)
     let left = rows(db,"SELECT item FROM (SELECT id,$entry AS item FROM observations o WHERE $filter AND id<?3 ORDER BY id DESC LIMIT $n) ORDER BY id",args)?
     let right = rows(db,"SELECT $entry FROM observations o WHERE $filter AND id>?3 ORDER BY id LIMIT $m",args)?
     "{\"focus\":$focus,\"before\":${nullable_list(left)},\"after\":${nullable_list(right)},\"session_info\":$header,\"total_in_range\":$count}"
+}
+
+// A project story crosses agent sessions. Mixed sessions cannot contribute
+// a free-form summary because it might describe another project's work.
+priv const SESSION_SCOPE: str = r#"s.project=?1
+      AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.session_id=s.id AND
+         (coalesce(o.project,'')!=?1 OR o.scope!='project' OR coalesce(o.org,'')!=''))
+      AND NOT EXISTS(SELECT 1 FROM user_prompts p WHERE p.session_id=s.id AND coalesce(p.project,'')!=?1)"#
+
+// Search summaries directly and also through their live observations. Reuse
+// the observation index without embedding a summary containing user prompts.
+priv fn search_sessions(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let query=text(a,"query").trim()
+    let mode=text(a,"mode")
+    if project=="" || query.len()>3000 { fail Error { message:"session search requires project and a query of up to 3000 bytes" } }
+    if mode!="" && mode!="lexical" && mode!="hybrid" && mode!="semantic" { fail Error { message:"invalid search mode" } }
+    let matches=Vec<str>.new()
+    let seen=Vec<str>.new()
+    let terms=keywords(query)
+    if query!="" && !resume_query(query) {
+        for raw in context_rows(db,a,project)? {
+            let row=parse(raw)?
+            let sid=text(row,"session_id")
+            if seen.contains(sid) || sensitive(text(row,"content")) || !relevant(row,a,terms)? { continue }
+            seen.push(sid.clone())
+            matches.push("[${std.json.encode(sid)},${field(row,"id").encode()}]")
+        }
+    }
+    let args:Vec<str>=[project.clone(),array(matches)]
+    let direct=if mode=="semantic" { "0" } else { "1" }
+    if query!="" && mode!="semantic" {
+        if terms=="" { terms=query.clone() }
+        for word in std.text.split_whitespace(terms) {
+            args.push(std.text.lower(word))
+            direct.push(" AND instr(lower(s.summary),?${args.len()})>0")
+            if args.len()>=18 { break }
+        }
+    }
+    let n=std.num.min<u64>(positive(a,"limit",10),20)
+    nullable_list(rows(db,"SELECT json_patch('{}',json_object('id',s.id,'project',s.project,'ended_at',s.ended_at,
+        'preview',substr(s.summary,1,320),'observation_id',j.value->>1))
+        FROM sessions s LEFT JOIN json_each(?2) j ON s.id=(j.value->>0)
+        WHERE $SESSION_SCOPE AND s.ended_at IS NOT NULL AND coalesce(s.summary,'')!=''
+        AND (j.key IS NOT NULL OR ($direct))
+        ORDER BY j.key IS NULL,j.key,s.ended_at DESC,s.id DESC LIMIT $n",args)?)
+}
+
+priv const STORY: str = r#"WITH items(kind,ref,stamp,item) AS (
+    SELECT 'observation',cast(o.id AS TEXT),julianday(o.created_at),json_set(json_object(
+      'id',o.id,'sync_id',o.sync_id,'type',o.type,'project',o.project,'created_at',o.created_at,
+      'title',substr(o.title,1,160)),'$.kind','observation')
+    FROM observations o WHERE o.project=?1 AND o.deleted_at IS NULL AND o.scope='project' AND coalesce(o.org,'')=''
+    UNION ALL SELECT 'prompt',cast(p.id AS TEXT),julianday(p.created_at),json_object(
+      'kind','prompt','id',p.id,'sync_id',p.sync_id,'project',p.project,'created_at',p.created_at,'title',substr(p.content,1,160))
+    FROM user_prompts p WHERE p.project=?1
+    UNION ALL SELECT 'summary',s.id,julianday(coalesce(s.ended_at,s.started_at)),json_object(
+      'kind','summary','id',s.id,'project',s.project,'created_at',coalesce(s.ended_at,s.started_at),'title',substr(s.summary,1,320))
+    FROM sessions s WHERE coalesce(s.summary,'')!='' AND "#
+
+priv fn project_timeline(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    if project=="" { fail Error { message:"project required for this timeline" } }
+    let kind = "observation"
+    let key=field(a,"observation_id").encode()
+    if !field(a,"query").is_null() {
+        let q=text(a,"query")
+        if q.trim()=="" { fail Error { message: "empty timeline query" } }
+        let hits=context_rows(db,a,project)?
+        if hits.len()==0 { return "null" }
+        key=field(parse(hits[0])?,"id").encode()
+    } else if !field(a,"prompt_id").is_null() {
+        kind="prompt"
+        key=field(a,"prompt_id").encode()
+    } else if !field(a,"session_id").is_null() {
+        kind="summary"
+        key=text(a,"session_id")
+    } else if !field(a,"at").is_null() {
+        kind="time"
+        key=text(a,"at")
+        if timestamp(key)==std.i64.MIN { fail Error { message:"invalid timeline time" } }
+    }
+    let n = std.num.min<u64>(positive(a,"before",3),50)
+    let m = std.num.min<u64>(positive(a,"after",3),50)
+    let sql = r#", story AS (
+      SELECT * FROM items
+      UNION ALL SELECT 'time',?3,julianday(?3),NULL WHERE ?2='time'
+    ), ordered AS (
+      SELECT *,row_number() OVER (ORDER BY stamp,kind,cast(ref AS INTEGER),ref) AS pos FROM story
+    ), anchor AS (SELECT pos FROM ordered WHERE kind=?2 AND ref=?3)
+    SELECT json_object('item',json(item),'offset',ordered.pos-anchor.pos)
+    FROM ordered CROSS JOIN anchor WHERE ordered.pos BETWEEN anchor.pos - cast(?4 AS INTEGER)
+        AND anchor.pos + cast(?5 AS INTEGER) ORDER BY ordered.pos"#
+    let entries=rows(db,"$STORY$SESSION_SCOPE)$sql",[project.clone(),kind,key,"$n","$m"])?
+    if entries.len()==0 { fail Error { message:"timeline anchor not found in project" } }
+    let before=Vec<str>.new()
+    let after=Vec<str>.new()
+    let focus="null"
+    for entry in entries {
+        let row=parse(entry)?
+        let pos=field(row,"offset").as_i64() ?? 0
+        let item=field(row,"item").encode()
+        if pos<0 { before.push(item) } else if pos>0 { after.push(item) } else { focus=item }
+    }
+    "{\"focus\":$focus,\"before\":${array(before)},\"after\":${array(after)}}"
 }

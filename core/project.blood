@@ -20,12 +20,34 @@ priv fn git(dir: str, args: [str]) -> str needs { std.sys.Process } {
     output.stdout.trim()
 }
 
-priv fn repo_name(raw: str) -> str {
-    let url = std.text.strip_suffix(raw,".git") ?? raw.clone()
-    let parts = url.replace("\\","/").replace(":","/").split("/")
-    let name = ""
-    for part in parts { if part!="" { name = part.trim() } }
-    name
+// Keep credentials and absolute paths out of the stored identity. SSH and
+// HTTPS clones of the same origin share a key, including linked worktrees.
+priv fn remote_key(raw: str) -> str {
+    let url = raw.split("?")[0].split("#")[0].replace("\\","/")
+    let start = url.find("://") ?? url.len()
+    let scp = start==url.len()
+    if !scp { url=url[start+3..].clone() }
+    let slash = url.find("/") ?? url.len()
+    let authority = url[0..slash].clone()
+    if authority.contains("@") {
+        let parts = authority.split("@")
+        url = "${parts[parts.len()-1]}${url[slash..]}"
+    }
+    if scp && !url.starts_with("[") {
+        let colon = url.find(":") ?? url.len()
+        if colon<(url.find("/") ?? url.len()) { url = "${url[0..colon]}/${url[colon+1..]}" }
+    }
+    let split = url.find("/") ?? return ""
+    let host = std.text.ascii_lower_str(url[0..split].clone())
+    let path = std.text.trim_matches(url[split..].clone(),"/")
+    let repo = std.text.strip_suffix(path,".git") ?? path.clone()
+    if host=="" || repo=="" || host=="." || host==".." { return "" }
+    "$host/$repo"
+}
+
+priv fn automatic(name: str, key: str, source: str) -> str needs { Native } fails { Error } {
+    let hash = std.enc.hex_str(std.crypto.sha256(key))
+    identity("$name@${hash[0..24]}",source)?
 }
 
 pub fn detect(dir: str, explicit: str, override_name: str) -> str needs { Native, std.sys.Process, std.sys.Fs } fails { Error } {
@@ -56,17 +78,23 @@ pub fn detect(dir: str, explicit: str, override_name: str) -> str needs { Native
                 child = candidate
             }
         }
-        if child=="" { return identity(std.path.file_name(dir) ?? "unknown","dir_basename")? }
+        if child=="" { return automatic(std.path.file_name(dir) ?? "unknown","dir:$dir","dir_basename")? }
         root = child.clone()
     }
-    let remote = repo_name(git(root,["remote","get-url","origin"]))
-    let name = if remote!="" { remote.clone() } else { std.path.file_name(root) ?? "unknown" }
-    identity(name,if child!="" { "git_child" } else if remote!="" { "git_remote" } else { "git_root" })?
+    let remote = remote_key(git(root,["remote","get-url","origin"]))
+    if remote!="" {
+        return automatic(std.path.file_name(remote) ?? "git","origin:$remote",if child!="" { "git_child" } else { "git_remote" })?
+    }
+    let common = git(root,["rev-parse","--path-format=absolute","--git-common-dir"])
+    let local = std.text.strip_suffix(common,"/.git") ?? root.clone()
+    automatic(std.path.file_name(local) ?? "unknown","local:$local",if child!="" { "git_child" } else { "git_root" })?
 }
 
 test "project remote names" {
-    assert repo_name("git@host:user/Repo.git")=="Repo"
-    assert repo_name("C:\\repos\\repo.git")=="repo"
+    assert remote_key("git@host:user/Repo.git")=="host/user/Repo"
+    assert remote_key("https://name:pass@HOST/user/Repo.git?x")=="host/user/Repo"
+    assert remote_key("ssh://git@host/user/Repo.git")=="host/user/Repo"
+    assert remote_key("/local/git")==""
 }
 
 // Capture evidence belongs to the initial insertion only. It never grants ownership.

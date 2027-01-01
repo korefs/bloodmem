@@ -32,16 +32,16 @@ priv fn record(db: u64, query: str, id: str) -> str needs { Native } fails { Err
 
 priv const SESSION: str = r#"json_patch('{}',json_object('id',id,'project',ifnull(project,''),
     'directory',directory,'ownership_mode',nullif(ownership_mode,''),'started_at',started_at,
-    'ended_at',ended_at,'summary',summary))"#
+    'ended_at',ended_at,'summary',summary,'summary_auto',json(iif(summary_auto,'true','null'))))"#
 
 priv const PROMPT: str = r#"json_patch('{}',json_object('id',p.id,'sync_id',ifnull(p.sync_id,''),
     'session_id',p.session_id,'content',p.content,'project',nullif(p.project,''),'created_at',p.created_at))"#
 
 priv const OBS: str = r#"json_patch('{}',json_object('id',o.id,'sync_id',ifnull(o.sync_id,''),
     'session_id',o.session_id,'type',o.type,'title',o.title,'content',o.content,'tool_name',o.tool_name,
-    'project',o.project,'scope',o.scope,'org',o.org,'topic_key',o.topic_key,
+    'project',o.project,'scope',o.scope,'org',o.org,'topic_key',o.topic_key,'details',json(o.details),'rule_state',o.rule_state,
     'revision_count',o.revision_count,'duplicate_count',o.duplicate_count,'last_seen_at',o.last_seen_at,
-    'review_after',o.review_after,'superseded_by_sync_id',o.superseded_by_sync_id,
+    'review_after',o.review_after,'expires_at',o.expires_at,'superseded_by_sync_id',o.superseded_by_sync_id,
     'created_at',o.created_at,'updated_at',o.updated_at,'deleted_at',o.deleted_at))"#
 
 priv fn session(db: u64, tool: str, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
@@ -53,8 +53,19 @@ priv fn session(db: u64, tool: str, a: std.json.Value, project: str) -> str need
         return old
     }
     if tool == "mem_session_end" {
+        if field(a,"auto_summary").encode()=="true" {
+            if project=="" || !field(a,"summary").is_null() { fail Error { message: "auto_summary requires a project and no manual summary" } }
+            if old=="" { return "null" }
+            let prev = parse(old)?
+            if text(prev,"project")!=project || text(prev,"ownership_mode")!="project_owned" {
+                fail Error { message: "session not owned by project" }
+            }
+            let _ = one(db,"UPDATE sessions SET ended_at=$NOW,summary_auto=1 WHERE id=?",[id.clone()])?
+            refresh_summary(db,id)?
+            return "null"
+        }
         if old == "" { fail Error { message: "session not found: ${std.json.encode(id)}" } }
-        let _ = one(db,"UPDATE sessions SET ended_at=datetime('now'),summary=nullif(?,'') WHERE id=?",[text(a,"summary"),id.clone()])?
+        let _ = one(db,"UPDATE sessions SET ended_at=$NOW,summary_auto=0,summary=nullif(?,'') WHERE id=?",[stored(text(a,"summary")),id.clone()])?
         return "null"
     }
     if tool == "mem_delete_session" {
@@ -63,6 +74,9 @@ priv fn session(db: u64, tool: str, a: std.json.Value, project: str) -> str need
         let count = one(db,"SELECT count(*) FROM observations WHERE session_id=?",[id.clone()])?
         if count != "0" { fail Error { message: "session still has observations: session $quoted has $count observation(s)" } }
         for pid in rows(db,"SELECT id FROM user_prompts WHERE session_id=?",[id.clone()])? { delete_prompt(db,pid)? }
+        if one(db,"SELECT 1 FROM sqlite_schema WHERE name='local_learning' AND type='table'",[])?!="" {
+            let _=one(db,"DELETE FROM local_learning WHERE session_id=?",[id.clone()])?
+        }
         let _ = one(db,"INSERT OR REPLACE INTO sync_delete_tombstones(entity,entity_key,project) SELECT 'session',id,project FROM sessions WHERE id=?",[id.clone()])?
         let _ = one(db,"DELETE FROM sessions WHERE id=?",[id.clone()])?
         return "null"
@@ -130,12 +144,15 @@ priv fn prompt(db: u64, a: std.json.Value, project: str) -> str needs { Native }
     let pid = one(db,r#"INSERT INTO user_prompts(sync_id,session_id,content,project,source_inbox_id,
         local_creation_session_id,local_creation_inbox_id,local_creation_project)
         VALUES('prompt-'||lower(hex(randomblob(8))),?1,?2,?3,nullif(?4,''),
-        iif(?4='',NULL,?1),nullif(?4,''),iif(?4='',NULL,?3)) RETURNING id"#,[id,body,owner,inbox])?
+        iif(?4='',NULL,?1),nullif(?4,''),iif(?4='',NULL,?3)) RETURNING id"#,[id,body,owner.clone(),inbox])?
     capture(db,"prompt",pid,a)?
+    if has_embedding(a) { let _=embed(db,a,pid,owner,"1",true)? }
+    refresh_summary(db,text(a,"session_id"))?
     pid
 }
 
 priv fn delete_prompt(db: u64, id: str) needs { Native } fails { Error } {
+    let sid = one(db,"SELECT session_id FROM user_prompts WHERE id=?",[id.clone()])?
     let _ = one(db,r#"INSERT INTO prompt_tombstones(sync_id,session_id,project,source_inbox_id,
         local_creation_session_id,local_creation_inbox_id,local_creation_project)
         SELECT sync_id,session_id,project,source_inbox_id,local_creation_session_id,local_creation_inbox_id,local_creation_project
@@ -143,6 +160,7 @@ priv fn delete_prompt(db: u64, id: str) needs { Native } fails { Error } {
     if one(db,"DELETE FROM user_prompts WHERE id=? RETURNING id",[id.clone()])? == "" {
         fail Error { message: "prompt not found: prompt #$id" }
     }
+    refresh_summary(db,sid)?
 }
 
 priv fn dispatch(db: u64, tool: str, a: std.json.Value) -> str needs { Native } fails { Error } {
@@ -161,6 +179,12 @@ priv fn dispatch(db: u64, tool: str, a: std.json.Value) -> str needs { Native } 
         "mem_export" => export_data(db,project)?,
         "mem_import" => import_data(db,field(a,"data"))?,
         "mem_session_start" | "mem_session_end" | "mem_get_session" | "mem_delete_session" => session(db,tool,a,project)?,
+        "mem_session_summary" => session_summary(db,text(a,"session_id"),project)?,
+        "mem_search_sessions" => search_sessions(db,a,project)?,
+        "mem_get_observations" => batch(db,a,project)?,
+        "mem_embed" => embed(db,a,id,canonical(text(a,"expected_project"))?,field(a,"revision_count").encode())?,
+        "mem_rules" | "mem_rule" => rules(db,tool,a,project)?,
+        "mem_context" => context(db,a,project)?,
         "mem_search" | "mem_search_prompts" => search(db,a,project,tool == "mem_search_prompts")?,
         "mem_save" => save(db,a,project)?,
         "mem_update" | "mem_delete" | "mem_pin" | "mem_unpin" | "mem_review" => mutate(db,tool,id,a,project)?,
@@ -168,7 +192,7 @@ priv fn dispatch(db: u64, tool: str, a: std.json.Value) -> str needs { Native } 
         "mem_delete_prompt" => { delete_prompt(db,id)?; "null" },
         "mem_get_by_sync_id" => record(db,"SELECT $OBS FROM observations o WHERE sync_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",text(a,"sync_id"))?,
         "mem_get_observation" => record(db,"SELECT $OBS FROM observations o WHERE o.id=? AND o.deleted_at IS NULL",id)?,
-        "mem_versions" => nullable_list(rows(db,"SELECT json_object('id',id,'observation_id',observation_id,'title',ifnull(title,''),'content',content,'version',version,'created_at',created_at) FROM observation_versions WHERE observation_id=? ORDER BY version",[id])?),
+        "mem_versions" => nullable_list(rows(db,"SELECT json_object('id',id,'observation_id',observation_id,'title',ifnull(title,''),'content',content,'version',version,'created_at',created_at,'details',json(details)) FROM observation_versions WHERE observation_id=? ORDER BY version",[id])?),
         _ => fail Error { message: "unknown tool: $tool" },
     }
 }

@@ -1,0 +1,447 @@
+namespace cli
+
+priv struct Note {
+    kind: str
+    body: str
+    topic: str = ""
+    tool: str = ""
+    details: str
+}
+
+priv fn lower_words(s: str) -> str {
+    std.text.join(std.text.split_whitespace(std.text.lower(s))," ")
+}
+
+priv fn has_any(s: str, words: [str]) -> bool {
+    for w in words { if s.contains(w) { return true } }
+    false
+}
+
+// Keep the full subject (including the component) when the user explicitly
+// states a numeric setting. A temporary experiment is not a revision.
+priv fn setting(body: str, lower: str) -> Option<Note> {
+    if lower.len()>180 || has_any(lower,["?",";","!"," só "," apenas "," hoje"," teste"," tempor"," talvez","acho ",
+        " today"," maybe","maybe "," just "," only "," for now"," try "," testing"," this time"," if "," se "]) { return .None }
+    let subject=""
+    let value=""
+    let changed=false
+    for marker in [" passou de "," mudou de "," changed from "," went from "," agora é "," is now "," deve ser "," must be "," é "," is "," = "] {
+        let parts=lower.split(marker)
+        if parts.len()!=2 { continue }
+        subject=parts[0].trim()
+        value=parts[1].trim()
+        if marker.ends_with(" de ") || marker.ends_with(" from ") {
+            let values=value.split(if marker.ends_with(" de ") { " para " } else { " to " })
+            if values.len()!=2 { return .None }
+            value=values[1].trim()
+            changed=true
+        }
+        break
+    }
+    if subject.len()<3 || subject.len()>88 || value=="" || value.byte(0)<48 || value.byte(0)>57 ||
+        std.text.split_whitespace(value).len()>4 || has_any(value,[" and "," e "," or "," ou "]) { return .None }
+    for article in ["o ","a ","the "] {
+        if subject.starts_with(article) { subject=subject[article.len()..].clone(); break }
+    }
+    if !has_any(" $subject ",[" limite "," limit "," duração "," duration "," tamanho "," size "," prazo "," deadline ",
+        " timeout "," ttl "," porta "," port "," tentativas "," retries "," versão "," version "," quota "," máximo ",
+        " maximum "," mínimo "," minimum "," intervalo "," interval ","_limit ","_timeout ","_ttl "]) { return .None }
+    let current=if changed { "$subject = $value" } else { body.clone() }
+    .Some(Note {kind:"decision",body:current,topic:"auto/user/setting/$subject",details:r#"{"source":"user"}"#})
+}
+
+// A subject is the thing the value applies to. Do not merge unrelated
+// preferences simply because both start with "always" or "prefiro".
+priv fn preference(prompt: str) -> Option<Note> {
+    if prompt.len()>1000 || prompt.contains("\n") || prompt.ends_with("?") { return .None }
+    let body = prompt.trim()
+    let lower = lower_words(body)
+    if has_any(lower,["só desta vez","só dessa vez","só hoje","apenas nesta","somente nesta","para este teste",
+                    "just this once","this time only","for this run","for this one","temporarily","for today only"]) { return .None }
+    let correction=for preface in ["mudei de ideia. ","mudei de ideia, ","i changed my mind. ","i changed my mind, "] {
+        if lower.starts_with(preface) { lower=lower[preface.len()..].clone(); break true }
+    } else { false }
+    if setting(body,lower) is .Some(note) { return .Some(note) }
+    let subject = ""
+    let clauses=lower.split(", ")
+    if clauses.len()==2 && (has_any(clauses[1],["use sempre ","sempre use ","always use ","never ","nunca ","prefiro ","i prefer ","from now on","a partir de agora"]) ||
+        (correction && has_any(clauses[1],["use ","usar "]))) {
+        for prefix in ["para ","nos ","nas ","for ","on "] {
+            if clauses[0].starts_with(prefix) && clauses[0].len()>prefix.len()+2 && clauses[0].len()<=96 {
+                subject=clauses[0][prefix.len()..].clone()
+                break
+            }
+        }
+    }
+    let change = has_any(lower,[" em vez de "," ao invés de "," instead of "," rather than "])
+    let explicit = for prefix in ["remember ","always ","never ","i prefer ","i've decided ","we decided ","from now on ",
+                    "lembre ","lembra ","sempre ","nunca ","prefiro ","eu prefiro ","use sempre ","decidimos ","a partir de agora "] {
+        if lower.starts_with(prefix) { break true }
+    } else { false }
+    let instruction=lower.starts_with("use ") || lower.starts_with("usar ") || lower.starts_with("usemos ")
+    if subject=="" && !explicit && !((change || correction) && (instruction || lower.starts_with("agora quero ") || lower.starts_with("now use "))) { return .None }
+    if change {
+        let words = std.text.split_whitespace(body)
+        let kept = Vec<str>.new()
+        for i in 0..words.len() {
+            if i>0 && i+1<words.len() {
+                let pair = lower_words("${words[i]} ${words[i+1]}")
+                if pair=="instead of" || pair=="rather than" || ((pair=="em vez" || pair=="ao invés") && i+2<words.len() && std.text.lower(words[i+2])=="de") {
+                    // "X instead of Y for Z" and "X for Z instead of Y" have the same subject.
+                    if !has_any(lower_words(std.text.join(kept," ")),[" for "," para "," nos "," nas "," no "," na "]) {
+                        let keep=false
+                        for j in i+3..words.len() {
+                            let word=std.text.lower(words[j])
+                            if word=="for" || word=="para" { keep=true }
+                            if keep { kept.push(words[j].clone()) }
+                        }
+                    }
+                    break
+                }
+            }
+            kept.push(words[i].clone())
+        }
+        body = std.text.join(kept," ")
+    }
+    if body.len()<6 { return .None }
+    let norm = std.text.trim_matches(lower_words(body),".! ")
+    for separator in [" para "," for "," nos "," nas "," no "," na "," on "," em "," in "] {
+        if subject!="" { break }
+        let parts = norm.split(separator)
+        if parts.len()==2 && parts[1].len()>=3 && parts[1].len()<=96 && !has_any(parts[1],[" e "," and ",",",";"]) {
+            subject = parts[1].clone()
+            break
+        }
+    }
+    for article in ["os ","as ","a ","o ","the "] {
+        if subject.starts_with(article) { subject=subject[article.len()..].clone(); break }
+    }
+    if subject=="" && norm.contains("=") {
+        let name = std.text.split_whitespace(norm.split("=")[0])
+        if name.len()>0 && name[name.len()-1].contains("_") { subject = name[name.len()-1].clone() }
+    }
+    if has_any(subject,["projeto","project","repositório","repository","este repo","this repo"]) { subject="" }
+    if (change || correction) && subject=="" {
+        return .Some(Note {kind:"rule",body:prompt.trim(),topic:"",details:r#"{"source":"user"}"#})
+    }
+    let topic = if subject=="" { "" } else { "auto/user/$subject" }
+    let kind = if lower.starts_with("decidimos ") || lower.starts_with("we decided ") { "decision" } else { "preference" }
+    .Some(Note {kind,body,topic,details:r#"{"source":"user"}"#})
+}
+
+// A user can report a future project constraint while explicitly asking
+// the agent to do something else. Keep the attributed sentence as evidence,
+// never as an approved rule. Only called for opt-in prompt capture.
+priv fn deferred(prompt: str) -> Option<Note> {
+    let norm=lower_words(prompt)
+    if !has_any(norm,["for later","for now","not yet"," yet.","when we get","para depois","pro futuro",
+                      "por enquanto","mais tarde","não implemente","ainda não"]) { return .None }
+    for line in prompt.split("\n") {
+        let parts=line.split(". ")
+        for i in 0..parts.len() {
+            let value=parts[i].trim()
+            let s=" ${lower_words(value)} "
+            if value.len()<24 || value.len()>500 || value.contains("?") || has_any(s,[" maybe "," perhaps "," might "," i think ",
+                " if "," acho "," talvez "," se "," ignore "," always "," never "," sempre "," nunca "," don't want "," não quer "]) { continue }
+            let attributed=has_any(s,[" decided "," requires "," now want "," now wants "," mandated ",
+                                      " decidiu "," exige "," exigiu "," agora quer "," determinou "])
+            let quantity=for c in std.bytes.of_str(s) { if std.text.is_ascii_digit(c) { break true } } else { false }
+            if !attributed && !(quantity && has_any(s,[" we have to "," we must "," temos que "," precisamos "," devemos "])) { continue }
+            let clauses=value.split(": ")
+            if clauses.len()==2 && has_any(lower_words(clauses[0]),["later","para depois","mais tarde"]) { value=clauses[1].trim().clone() }
+            if i+1<parts.len() { value.push(".") }
+            let details="{\"source\":\"user\",\"facts\":[${quote(value)}]${references(mentioned(prompt))}}"
+            return .Some(Note {kind:"discovery",body:value,details})
+        }
+    }
+    .None
+}
+
+priv fn include_file(mut files: Vec<str>, raw: str, cwd: str) {
+    let path = raw.trim().replace("\\","/")
+    let root=cwd.replace("\\","/")
+    if root!="" && path.starts_with("$root/") { path=path[root.len()+1..].clone() }
+    let lower = std.text.ascii_lower_str(path)
+    if path=="" || path.len()>512 || path.contains("\n") || path.contains("\r") || bloodmem.sensitive(path)
+        || has_any(lower,[".env",".pem",".p12","/.ssh/",".npmrc","id_rsa","id_ed25519","credentials","keychain"]) { return }
+    if !files.contains(path) && files.len()<64 && std.text.join(files,"").len()+path.len()<=6500 { files.push(path) }
+}
+
+// Mentioned paths are searchable without claiming they were read or edited.
+// In a diagnostic, consider the location only, never the message after it.
+priv fn mentioned(s: str, diagnostics: bool = false) -> Vec<str> {
+    let files=Vec<str>.new()
+    for line in s.split("\n") {
+        let tokens=std.text.split_whitespace(line)
+        if diagnostics && !has_any(line,["error","warning","-->","File \""]) { continue }
+        for token in tokens {
+            if token.contains("://") { continue }
+            if token.contains("../") || token.contains(".env") { continue }
+            let path=std.text.trim_matches(token,"\x60'\".,;()[]")
+            path=path.split(":")[0].split("(")[0].clone()
+            if path=="" || path.starts_with("/") || path.contains("../") { continue }
+            if path.starts_with("./") { path=path[2..].clone() }
+            let dot=path.split(".")
+            if dot.len()<2 || !" ts js py tsx jsx rs go blood mjs cjs cs java cpp h c rb md json yaml yml sql sh toml vue svelte kt swift css html ".contains(" ${dot[dot.len()-1]} ") { continue }
+            include_file(mut files,path,"")
+            if diagnostics || files.len()>=8 { break }
+        }
+        if files.len()>=8 { break }
+    }
+    files
+}
+
+priv fn references(files: Vec<str>) -> str {
+    if files.len()==0 { "" } else { ",\"files_referenced\":${std.json.encode(files)}" }
+}
+
+priv fn diagnostics(output: str, mut facts: Vec<str>) -> str {
+    if output=="" || bloodmem.sensitive(output) { return "" }
+    let sample=bloodmem.clip(output,4096)
+    for word in std.text.split_whitespace(sample.replace("error["," ")) {
+        let id=std.text.trim_matches(word,"]:,;")
+        for prefix in ["TS","CS","E"] {
+            if !id.starts_with(prefix) || id.len()!=prefix.len()+4 { continue }
+            let valid=for c in std.bytes.of_str(id[prefix.len()..]) { if !std.text.is_ascii_digit(c) { break false } } else { true }
+            if valid && !facts.contains(id) { facts.push(id.clone()) }
+        }
+        if facts.len()>=8 { break }
+    }
+    references(mentioned(sample,true))
+}
+
+// Extract only a small, fixed vocabulary of test totals. Failure text,
+// environment variables and arbitrary stdout cannot become memory.
+priv fn totals(output: str) -> Vec<str> {
+    let tail=if output.len()>4096 { output[output.floor_char_boundary(output.len()-4096)..].clone() } else { output.clone() }
+    let facts=Vec<str>.new()
+    let previous=""
+    for token in std.text.split_whitespace(std.text.ascii_lower_str(tail)) {
+        let word=std.text.trim_matches(token,",.;:()")
+        if word=="passed" || word=="failed" || word=="skipped" || word=="errors" {
+            let n=std.num.parse_u64(previous) ?? 10000000
+            let fact="$n $word"
+            if n<10000000 && !facts.contains(fact) { facts.push(fact) }
+        }
+        if facts.len()==6 { break }
+        previous=word
+    }
+    facts
+}
+
+// A successful probe can be the only source of a measurement. Accept a
+// short label, a decimal and a known unit. Never retain surrounding logs.
+priv fn measurements(event: std.json.Value, cwd: str, command: str, output: str) -> Option<Note> {
+    if output=="" || output.len()>4096 || bloodmem.sensitive(output) || bloodmem.sensitive(command) { return .None }
+    let program=std.text.split_whitespace(command)
+    if program.len()==0 || !" python python3 node bun deno make cargo go npm pnpm ".contains(" ${program[0]} ") { return .None }
+    let units=" ms s min ns µs us seconds minutes hours segundos minutos horas % kb mb gb kib mib gib bytes rows linhas records registros items itens requests req/s rps ops/s "
+    let facts=Vec<str>.new()
+    let labels=Vec<str>.new()
+    for line in output.split("\n") {
+        let pair=line.replace("=",":").split(":")
+        if pair.len()!=2 { continue }
+        let label=pair[0].trim()
+        let value=std.text.split_whitespace(pair[1])
+        if label.len()<2 || label.len()>64 || value.len()!=2 || value[0].len()>16 || !units.contains(" ${std.text.lower(value[1])} ") { continue }
+        let valid=for ch in label.chars() {
+            let c:u32=ch
+            if !std.text.is_alphabetic(ch) && !(c>=48 && c<=57 || c==32 || c==45 || c==95) { break false }
+        } else { true }
+        if !valid || has_any(lower_words(label),["token","key","senha","email","cookie","authorization","private","credential"]) { continue }
+        let number=for c in std.bytes.of_str(value[0]) {
+            if !std.text.is_ascii_digit(c) && c!=45 && c!=46 { break false }
+        } else { true }
+        if !number { continue }
+        let _=std.num.parse_f64(value[0]) ?? continue
+        let key=lower_words(label)
+        if labels.contains(key) { continue }
+        labels.push(key)
+        facts.push("$label = ${value[0]} ${value[1]}")
+        if facts.len()==3 { break }
+    }
+    if facts.len()==0 { return .None }
+    let hash=std.enc.hex_str(std.crypto.sha256("$cwd\n$command\n${std.json.encode(labels)}"))
+    .Some(Note {kind:"discovery",tool:bloodmem.text(event,"tool_name"),topic:"auto/tool/measurement/${hash[0..24]}",
+        body:std.text.join(facts,"\n"),details:"{\"source\":\"tool\",\"outcome\":\"completed\",\"facts\":${std.json.encode(facts)}}" })
+}
+
+// Record bounded evidence of a check, never the command line, patch body,
+// file contents or unfiltered transcript.
+priv fn tool_note(a: std.json.Value, cwd: str) -> Option<Note> needs { std.sys.Env } {
+    let tool = bloodmem.text(a,"tool_name")
+    let args = bloodmem.field(a,"tool_input")
+    let result = bloodmem.field(a,"tool_response")
+    if result.is_str() {
+        let raw=result.as_str() ?? ""
+        if raw.starts_with("{") && raw.len()<=131072 {
+            let decoded=std.json.Value.parse(raw) ?? std.json.Value.Null
+            if decoded.is_object() && !bloodmem.field(decoded,"metadata").is_null() { result=decoded }
+        }
+    }
+    let failed = bloodmem.text(a,"hook_event_name")=="PostToolUseFailure" || bloodmem.field(result,"is_error").encode()=="true"
+        || bloodmem.field(result,"isError").encode()=="true" || bloodmem.field(result,"interrupted").encode()=="true"
+        || bloodmem.field(result,"success").encode()=="false" || bloodmem.text(result,"status")=="error"
+    let has_exit = false
+    for key in ["exit_code","exitCode","code"] {
+        if bloodmem.field(result,key).as_i64() is .Some(code) { has_exit=true; if code!=0 { failed=true } }
+        if bloodmem.field(bloodmem.field(result,"metadata"),key).as_i64() is .Some(code) { has_exit=true; if code!=0 { failed=true } }
+    }
+    let name = std.text.ascii_lower_str(tool)
+    if name=="bash" || name=="shell" || name=="exec_command" || name=="shell_command" {
+        let command = bloodmem.text(args,"command")
+        if command=="" { command=bloodmem.text(args,"cmd") }
+        let tokens=bloodmem.field(args,"command")
+        if tokens.is_array() && tokens.len()==3 {
+            let shell=(tokens.at(0) ?? return .None).as_str() ?? return .None
+            let flag=(tokens.at(1) ?? return .None).as_str() ?? return .None
+            if (shell=="bash" || shell=="sh" || shell=="/bin/bash" || shell=="/bin/sh") && (flag=="-c" || flag=="-lc") {
+                command=(tokens.at(2) ?? return .None).as_str() ?? return .None
+            }
+        }
+        if command=="" || has_any(command,["&",";","|","\n","\r","\x00","\x60","$$(",">","<"]) { return .None }
+        // Distinguish two invocations of the same suite without retaining
+        // arguments. Keep the key local to one session and working directory.
+        let run=std.enc.hex_str(std.crypto.sha256("${bloodmem.text(a,"session_id")}\n$cwd\n$command"))
+        let normalized=lower_words(command)
+        if !has_exit && result.is_str() {
+            let first=bloodmem.clip(result.as_str() ?? "",400).split("\n")[0]
+            let prefix="Process exited with code "
+            if first.starts_with(prefix) && first.len()<=prefix.len()+4 {
+                let v=std.json.Value.parse(first[prefix.len()..]) ?? std.json.Value.Null
+                if v.as_i64() is .Some(status) {
+                    has_exit=true
+                    if status!=0 { failed=true }
+                }
+            }
+        }
+        let check = ""
+        for prefix in ["npm test","npm run test","npm run check","pnpm test","yarn test","bun test","node --test","pytest","python -m pytest","python3 -m pytest","go test","cargo test","blood test","make verify","make test","make build","dotnet test","tsc","ruff check","eslint"] {
+            if normalized==prefix || normalized.starts_with("$prefix ") { check=prefix.clone(); break }
+        }
+        let output=result.as_str() ?? bloodmem.text(result,"output")
+        if output=="" { output=bloodmem.text(result,"stdout") }
+        if check=="" {
+            if !failed && has_exit && env("BLOODMEM_CAPTURE_METRICS")=="1" { return measurements(a,cwd,command,output) }
+            return .None
+        }
+        let outcome = if failed { "failed" } else if has_exit { "passed" } else { "unknown" }
+        let facts=totals(output)
+        // Codex can send stdout alone, even for an unsuccessful command.
+        // Preserve reported counts without guessing the process status.
+        if outcome=="unknown" && facts.len()==0 { return .None }
+        let report=if outcome=="unknown" { "$check reported ${std.text.join(facts,", ")}" } else { "$check $outcome" }
+        let stderr=bloodmem.text(result,"stderr")
+        let paths=if failed { diagnostics("$stderr\n$output",mut facts) } else { "" }
+        return .Some(Note { kind:"verification", body:report, tool:tool.clone(),
+            details:"{\"source\":\"tool\",\"outcome\":\"$outcome\",\"check_id\":\"${run[0..24]}\",\"facts\":${std.json.encode(facts)}$paths}" })
+    }
+    let read = name=="read" || name=="read_file"
+    if !read && name!="edit" && name!="write" && name!="multiedit" && name!="apply_patch" { return .None }
+    let files = Vec<str>.new()
+    for key in ["file_path","filePath","path"] { include_file(mut files,bloodmem.text(args,key),cwd) }
+    if name=="apply_patch" {
+        let patch = args.as_str() ?? bloodmem.text(args,"input")
+        if patch=="" { patch=bloodmem.text(args,"patchText") }
+        if patch=="" { patch=bloodmem.text(args,"command") }
+        for line in patch.split("\n") {
+            for prefix in ["*** Update File: ","*** Add File: ","*** Delete File: ","*** Move to: "] {
+                if line.starts_with(prefix) { include_file(mut files,line[prefix.len()..],cwd); break }
+            }
+        }
+    }
+    if files.len()==0 { return .None }
+    let label = if failed { "Failed $tool" } else if read { "Read file" } else { "Edited file" }
+    let kind = if failed { "failure" } else if read { "read" } else { "change" }
+    let key = if read { "files_read" } else { "files_modified" }
+    let evidence = if failed { "\"outcome\":\"failed\"" } else { "\"outcome\":\"completed\",\"${key}\":${std.json.encode(files)}" }
+    .Some(Note {kind,body:"$label: ${std.text.join(files,", ")}",tool,details:"{\"source\":\"tool\",$evidence}"})
+}
+
+// Measurements and requirements are often reported without a "we learned"
+// prefix. Keep the speaker's words, never promote them to tool verification.
+priv fn finding(norm: str) -> str {
+    let words=std.text.split_whitespace(norm)
+    if words.len()<4 { return "" }
+    if has_any(norm,[" requires "," require "," wants "," want "," requires:"," must "," mandated ",
+                     " exige "," exigem "," requer "," requerem "," precisa de "," obrigatório "]) { return "decision" }
+    let quantity=for c in std.bytes.of_str(norm) { if c>=48 && c<=57 { break true } } else { false }
+    if quantity && has_any(norm,[" is "," are "," was "," were "," has "," runs "," takes "," took "," after "," before ",
+                   " accepts "," supports "," allows "," at most "," at least "," per "," limit "," maximum "," minimum ",
+                   " é "," são "," foi "," tem "," aceita "," permite "," suporta "," leva "," demora "," após ",
+                   " depois de "," antes de "," por "," até "," máximo "," mínimo "," limite "," medimos "]) { return "discovery" }
+    ""
+}
+
+priv fn answer_note(body: str) -> Note {
+    let norm = lower_words(body)
+    let kind = if norm.starts_with("hipótese:") || norm.starts_with("hypothesis:") { "hypothesis" }
+        else if has_any(norm,["decidimos","escolhemos ","we decided","we chose ","decision:","decisão:"]) { "decision" }
+        else if has_any(norm,["next step","still need","remaining:","todo:","pendente","falta ","próximo passo","a seguir","next, "]) { "next_step" }
+        else if has_any(norm,["fixed ","corrigi","corrigido","bugfix"]) { "bugfix" }
+        else if has_any(norm,["descobri","learned ","found that","discovered ","causa raiz","root cause"]) { "discovery" }
+        else if has_any(norm,["implemented ","changed ","added ","removed ","implementei ","alterei ","adicionei ","removi "]) { "change" }
+        else { finding(norm) }
+    // Explicit checklist transitions reuse the same subject across agents.
+    // Similar wording alone is not enough to mark another task complete.
+    let topic=""
+    let task=std.text.trim_matches(norm,"*- .")
+    for label in ["[ ] ","todo: ","next step: ","próximo passo: ","pendente: ","[x] ","done: ","completed: ","feito: ","concluído: ","concluída: "] {
+        if !task.starts_with(label) { continue }
+        let subject=task[label.len()..].trim()
+        kind=if has_any(label,["[x]","done","completed","feito","conclu"]) { "change" } else { "next_step" }
+        if subject.len()>=12 && subject.len()<=300 && std.text.split_whitespace(subject).len()>=2 {
+            topic="auto/assistant/task/${std.enc.hex_str(std.crypto.sha256(subject))[0..24]}"
+        }
+        break
+    }
+    if kind=="" { kind="summary" }
+    let next = Vec<str>.new()
+    let learned = Vec<str>.new()
+    let facts = Vec<str>.new()
+    for line in body.split("\n") {
+        let v = lower_words(line)
+        if v=="" { continue }
+        if kind=="next_step" || has_any(v,["next step","still need","remaining:","todo:","pendente","falta ","próximo passo","a seguir"]) {
+            next.push(bloodmem.clip(line,500))
+        } else if kind=="discovery" || has_any(v,["descobri","found that","learned","causa","root cause"]) {
+            learned.push(bloodmem.clip(line,500))
+        } else { facts.push(bloodmem.clip(line,500)) }
+        if facts.len()+next.len()+learned.len()>=8 { break }
+    }
+    let details="{\"source\":\"assistant\",\"facts\":${std.json.encode(facts)},\"learned\":${std.json.encode(learned)},\"next_steps\":${std.json.encode(next)}${references(mentioned(body))}}"
+    Note {kind,body:body.clone(),details,topic}
+}
+
+// Keep separate evidence for decisions, completed work and things still to
+// do. A long reply should not bury a final next step under routine narration.
+priv fn local_notes(source: str) -> Vec<Note> {
+    let notes=Vec<Note>.new()
+    let seen=Vec<str>.new()
+    let code=false
+    for line in source.split("\n") {
+        let v=line.trim()
+        if v.starts_with("\x60\x60\x60") { code=!code; continue }
+        if code || v.len()<8 { continue }
+        let parts=v.split(". ")
+        for i in 0..parts.len() {
+            let part=parts[i].trim()
+            if part.len()<8 || part.ends_with("?") { continue }
+            let norm=lower_words(part)
+            if has_any(" $norm ",[" maybe "," perhaps "," might "," probably "," i think "," could "," seems "," let's ",
+                 " i finished "," step "," ideas "," talvez "," acho que "," parece que "," pode ser "," provavelmente ",
+                 " podemos tentar "," ideias "]) && !has_any(norm,["next step","próximo passo"]) { continue }
+            if i+1<parts.len() { part.push(".") }
+            let note=answer_note(bloodmem.clip(part,500))
+            if note.kind=="summary" && !has_any(norm,["configur","use ","usar ","tests passed","tests failed","testes passaram","always ","never ","prefer ","sempre ","resolv","deploy"]) { continue }
+            if seen.contains(note.body) || bloodmem.sensitive(note.body) { continue }
+            if notes.len()==3 {
+                if note.kind!="next_step" { continue }
+                notes.truncate(2)
+            }
+            seen.push(note.body.clone())
+            notes.push(note)
+        }
+    }
+    notes
+}

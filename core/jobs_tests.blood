@@ -34,3 +34,39 @@ test "leased learning survives reopen, rejects stale completion, rolls back and 
         assert field(parse(call(path,"mem_get_observation",parse("{\"id\":1}")?)?)?,"revision_count").encode()=="1"
     }
 }
+
+test "observer publishes an entire scoped batch and drops work for a deleted session" {
+    provide { Native, std.sys.Host } {
+        let t=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path=t.join("observer.db")?
+        let session=parse(r#"{"project":"alpha","id":"s"}"#)?
+        let event=parse(r#"{"project":"alpha","scope":"project","session_id":"s","event":"test/a","provider":"bloodmem/one","payload":{"text":"sample"}}"#)?
+        let _=call(path,"mem_session_start",session)?
+        assert work(path,.Capture,event)?=="pending"
+        assert work(path,.Claim,parse("{}")?)?==""
+        assert work(path,.Claim,parse(r#"{"provider":"bloodmem/other"}"#)?)?==""
+        let job=parse(work(path,.Claim,event)?)?
+        let first=r#"{"session_id":"s","project":"alpha","title":"First","content":"Fix one","operation_id":"o1"}"#
+        let second=r#"{"session_id":"s","project":"alpha","title":"Next","content":"Fix two","operation_id":"o2"}"#
+        let batch="{\"event\":\"test/a\",\"lease\":${field(job,"lease").encode()},\"observations\":[$first,$second]}"
+        let invalid=parse(batch.replace("\"Next\"","\"\""))?
+        let bad:Option<str>=try { work(path,.Publish,invalid)? }
+        assert bad.is_none()
+        assert call(path,"mem_search",parse(r#"{"query":"Fix"}"#)?)?=="null"
+        let wrong:Option<str>=try { work(path,.Publish,parse(batch.replace("\"alpha\"","\"other\""))?)? }
+        assert wrong.is_none()
+        assert work(path,.Publish,parse(batch)?)?=="saved"
+        assert work(path,.Receipt,event)?=="saved"
+        assert parse(call(path,"mem_search",parse(r#"{"query":"Fix"}"#)?)?)?.len()==2
+        let remove=parse(r#"{"id":"other","project":"alpha"}"#)?
+        let _=call(path,"mem_session_start",remove)?
+        let next=parse(event.encode().replace("\"s\"","\"other\"").replace("test/a","test/b"))?
+        assert work(path,.Capture,next)?=="pending"
+        let lease=parse(work(path,.Claim,event)?)?
+        let _=call(path,"mem_delete_session",parse(r#"{"id":"other"}"#)?)?
+        assert work(path,.Receipt,next)?==""
+        let expired:Option<str>=try { work(path,.Skip,lease)? }
+        assert expired.is_none()
+    }
+}

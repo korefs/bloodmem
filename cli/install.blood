@@ -29,11 +29,13 @@ priv fn put(v: std.json.Value, key: str, raw: str) -> std.json.Value fails { blo
 
 priv fn shell(s: str) -> str { "'${s.replace("'","'\\''")}'" }
 
-priv fn hooks(raw: str, command: str, remove: bool) -> str fails { bloodmem.Error } {
+priv fn hooks(raw: str, command: str, host: str, remove: bool) -> str fails { bloodmem.Error } {
     let root = object(raw)?
     let h = bloodmem.field(root,"hooks")
     let changed = false
-    for event in ["SessionStart","UserPromptSubmit","PostToolUse","Stop","SessionEnd"] {
+    let events: Vec<str> = ["SessionStart","UserPromptSubmit","PostToolUse","Stop","SessionEnd"]
+    if host=="claude-code" { events.push("PostToolUseFailure") }
+    for event in events {
         let old = bloodmem.field(h,event)
         if !old.is_null() && !old.is_array() { fail bloodmem.Error { message: "invalid $event hooks" } }
         let keep = Vec<str>.new()
@@ -52,7 +54,7 @@ priv fn hooks(raw: str, command: str, remove: bool) -> str fails { bloodmem.Erro
             }
         }
         if !remove {
-            let matcher = if event=="PostToolUse" { "\"matcher\":\"^(Edit|Write|MultiEdit|apply_patch)$\"," } else { "" }
+            let matcher = if event.starts_with("PostToolUse") { "\"matcher\":\"^(Edit|Write|MultiEdit|Read|Bash|apply_patch|read_file|exec_command|shell_command|shell)$\"," } else { "" }
             keep.push("{$matcher\"hooks\":[{\"type\":\"command\",\"command\":${quote(command)}}]}")
             changed = true
         }
@@ -108,7 +110,10 @@ priv fn codex_mcp(raw: str, exe: str, path: str, remove: bool) -> str fails { bl
         fail bloodmem.Error { message: "unmanaged Codex MCP named bloodmem. Pass --remote with the matching URL to reuse a BLOODMEM_TOKEN server, or rename the existing entry" }
     }
     if base!="" && !base.ends_with("\n") { base.push("\n") }
-    let pass = if path.starts_with("https://") { "env_vars = [\"BLOODMEM_TOKEN\"]\n" } else { "" }
+    let names:Vec<str>=["BLOODMEM_PROJECT","BLOODMEM_EMBEDDING_URL","BLOODMEM_EMBEDDING_MODEL","BLOODMEM_EMBEDDING_TOKEN","BLOODMEM_MIN_SIMILARITY",
+        "BLOODMEM_EMBED_PROMPTS","BLOODMEM_RULE_SELECTOR","BLOODMEM_RULE_TIMEOUT","BLOODMEM_MODEL_URL","BLOODMEM_MODEL","BLOODMEM_MODEL_TOKEN"]
+    if path.starts_with("https://") { names.push("BLOODMEM_TOKEN") }
+    let pass="env_vars = ${std.json.encode(names)}\n"
     "${base}${head}[mcp_servers.bloodmem]\ncommand = ${quote(exe)}\nargs = [\"bridge\", ${quote(path)}]\n${pass}$tail"
 }
 
@@ -130,7 +135,7 @@ priv fn plan(mut edits: Vec<Edit>, host: str, home: str, setup: Setup) needs { s
     let raw = load(config)?
     let next = if host=="codex" { codex_mcp(raw,exe,target,remove)? } else { claude_mcp(raw,exe,target,remove)? }
     let settings = load(events)?
-    let updated = hooks(settings,command,remove)?
+    let updated = hooks(settings,command,host,remove)?
     if host!="codex" && next!=raw { next="${std.json.encode_pretty(json(next)?)}\n" }
     if updated!=settings { updated="${std.json.encode_pretty(json(updated)?)}\n" }
     edits.push(Edit { path: config, before: raw, after: next })
@@ -232,9 +237,7 @@ priv fn manage(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys
         let _=std.sys.Stdio.read_in(mut buf)?
         host=(buf.to_str() ?? "").trim()
     }
-    let arg0=(std.os.argv0_bytes() ?? fail bloodmem.Error { message: "missing executable" }).to_str() ?? fail bloodmem.Error { message: "invalid executable" }
-    let bin = if arg0.contains("/") { arg0.clone() } else { std.sys.which(arg0,.BinaryOnly) ?? fail bloodmem.Error { message: "executable not found" } }
-    let exe=std.sys.Fs.resolve(bin)?
+    let exe=executable()?
     if !target.starts_with("/") && !target.starts_with("https://") { fail bloodmem.Error { message: "use an absolute BLOODMEM_HOME" } }
     if target.starts_with("/") && std.sys.Fs.exists(dir)? {
         target="${std.sys.Fs.resolve(dir)?}/memory.db"

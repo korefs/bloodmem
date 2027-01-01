@@ -1,0 +1,112 @@
+namespace cli
+
+priv fn indexable(row: std.json.Value) -> bool {
+    let scope=bloodmem.text(row,"scope")
+    let kind=bloodmem.text(row,"type")
+    let state=bloodmem.text(row,"rule_state")
+    (scope=="" || scope=="project") && bloodmem.text(row,"org")=="" && state!="dismissed" &&
+        ((kind!="rule" && kind!="tool") || state=="approved")
+}
+
+priv fn passage(row: std.json.Value) -> str {
+    let title=bloodmem.text(row,"title")
+    // A new save may be longer than the storage limit. Its discarded tail
+    // must not be sent to a provider or become searchable via a vector.
+    let content=bloodmem.clip(bloodmem.text(row,"content"),bloodmem.CONTENT_BYTES)
+    let text=if title=="" { content.clone() } else { "$title\n$content" }
+    for key in ["facts","concepts","files_modified","files_read","files_referenced","learned","completed","next_steps"] {
+        let values=bloodmem.field(bloodmem.field(row,"details"),key)
+        for i in 0..values.len() {
+            let item=(values.at(i) ?? continue).as_str() ?? continue
+            if !text.contains(item) { text.push("\n$item") }
+        }
+    }
+    text
+}
+
+// An edit commits before inference. A failed provider leaves the durable
+// text searchable; a concurrent edit causes mem_embed to reject this vector.
+priv fn index_revision(path: str, url: str, row: std.json.Value, backfill: bool = false, prompt: bool = false) -> bool needs { bloodmem.Native, std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
+    if !indexable(row) { return false }
+    // Backfill filters by the database clock. A normal edit can return an
+    // expired record, so leave all time-limited records for that explicit pass.
+    if !backfill && bloodmem.text(row,"expires_at")!="" { return false }
+    let source=passage(row)
+    if bloodmem.sensitive(source) { return false }
+    // Prompt IDs are immutable and never reused. An observation always has a revision.
+    let rev=if prompt { "1" } else { bloodmem.field(row,"revision_count").encode() }
+    let kind=if prompt { "prompt" } else { "observation" }
+    let id=bloodmem.field(row,"id").encode()
+    let project=bloodmem.field(row,"project").encode()
+    let a=json("{\"entity_kind\":\"$kind\",\"expected_project\":$project,\"id\":$id,\"revision_count\":$rev}")?
+    let _=dispatch_request(path,"mem_embed",with_vector(url,a,source,false,if backfill { 30 } else { 4 })?)?
+    true
+}
+
+priv fn with_vector(url: str, a: std.json.Value, content: str, query: bool, seconds: u64 = 4) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
+    let model=env("BLOODMEM_EMBEDDING_MODEL")
+    if model=="" { fail bloodmem.Error { message:"set BLOODMEM_EMBEDDING_MODEL" } }
+    // Send short inputs as strings and long documents as one standard batch.
+    // Leave overlap so that a sentence at a boundary remains searchable.
+    let e5=std.text.lower(model).contains("e5-")
+    let chunks=Vec<str>.new()
+    let start:u64=0
+    loop {
+        let length=if query { 8000 } else { bloodmem.PASSAGE_BYTES }
+        let end=content.floor_char_boundary(std.num.min<u64>(content.len(),start+length))
+        let input=content[start..end].clone()
+        if e5 { input=if query { "query: $input" } else { "passage: $input" } }
+        chunks.push(input)
+        if query || end==content.len() || chunks.len()==32 { break }
+        start=content.floor_char_boundary(chunks.len()*bloodmem.PASSAGE_STEP)
+    }
+    let input=if chunks.len()==1 { quote(chunks[0]) } else { std.json.encode(chunks) }
+    let body="{\"model\":${quote(model)},\"input\":$input}"
+    let result=model_request(url,env("BLOODMEM_EMBEDDING_TOKEN"),body,seconds)?
+    let data=bloodmem.field(result,"data")
+    if !data.is_array() || data.len()!=chunks.len() { fail bloodmem.Error { message:"incomplete embedding batch" } }
+    let item=data.at(0) ?? fail bloodmem.Error { message:"embedding provider returned no data" }
+    let embedding=bloodmem.field(item,"embedding")
+    let out=put(put(a,"embedding",embedding.encode())?,"embedding_model",quote(model))?
+    if data.len()>1 {
+        let parts=Vec<str>.new()
+        for i in 1..data.len() {
+            let part=data.at(i) ?? fail bloodmem.Error { message:"missing passage" }
+            parts.push(bloodmem.field(part,"embedding").encode())
+        }
+        out=put(out,"embedding_parts","[${std.text.join(parts,",")}]")?
+    }
+    bloodmem.validate_embedding(out)?
+    if query && bloodmem.field(a,"min_similarity").is_null() {
+        let threshold=env("BLOODMEM_MIN_SIMILARITY")
+        if threshold!="" {
+            let n=json(threshold)?.as_f64() ?? fail bloodmem.Error { message:"invalid BLOODMEM_MIN_SIMILARITY" }
+            if n<0.0 || n>1.0 { fail bloodmem.Error { message:"invalid BLOODMEM_MIN_SIMILARITY" } }
+            out=put(out,"min_similarity",std.json.Value.from_f64(n).encode())?
+        }
+    }
+    out
+}
+
+// Explicit backfill only. Never upload an existing database merely by
+// enabling embeddings. The revision check prevents indexing a stale body.
+priv fn reindex(path: str, project: str, prompts: bool) -> str needs { bloodmem.Native, std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
+    let url=env("BLOODMEM_EMBEDDING_URL")
+    let model=env("BLOODMEM_EMBEDDING_MODEL")
+    if url=="" || model=="" { fail bloodmem.Error { message:"set BLOODMEM_EMBEDDING_URL and BLOODMEM_EMBEDDING_MODEL" } }
+    let search=if prompts { "mem_search_prompts" } else { "mem_search" }
+    let cursor = "0"
+    let count:u64=0
+    let skipped:u64=0
+    loop {
+        let page=json(memory(path,search,"{\"query\":\"\",\"project\":${quote(project)},\"limit\":16,\"after_id\":$cursor,\"unindexed_for\":${quote(model)}}")?)?
+        for i in 0..page.len() {
+            let row=page.at(i) ?? continue
+            cursor=bloodmem.field(row,"id").encode()
+            // Offline backfills may encounter long passages on a loaded CPU.
+            if index_revision(path,url,row,true,prompts)? { count+=1 } else { skipped+=1 }
+        }
+        if page.len()<16 { break }
+    }
+    "{\"indexed\":$count,\"skipped_sensitive\":$skipped}"
+}

@@ -8,7 +8,8 @@ export default { id: "bloodmem", async setup({location,mcp,session,tool}) {
   const directory = location.directory;
   const notes = new Map();
   const hook = (hook_event_name,session_id,fields={}) => new Promise(resolve => {
-    const child = spawn(bin,["hook","--bloodmem","opencode",target],{stdio:["pipe","pipe","ignore"],timeout:15000});
+    const selecting = hook_event_name==="UserPromptSubmit" && process.env.BLOODMEM_RULE_SELECTOR==="1";
+    const child = spawn(bin,["hook","--bloodmem","opencode",target],{stdio:["pipe","pipe","ignore"],timeout:selecting?35000:15000});
     let out = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", chunk => out += chunk);
@@ -25,24 +26,35 @@ export default { id: "bloodmem", async setup({location,mcp,session,tool}) {
     if (!editor.get("bloodmem")) editor.set("bloodmem",{type:"local",command:[bin,"bridge",target],protocol:"legacy"});
   });
   await session.hook("context", async ({sessionID, messages, system}) => {
-    const prompt = text(messages.findLast(m=>m.role==="user"));
-    if (notes.get(sessionID)?.prompt !== prompt) {
-      const context = await hook("UserPromptSubmit",sessionID,{prompt});
-      notes.set(sessionID,{prompt,context});
+    const user = messages.findLast(m=>m.role==="user");
+    const prompt = text(user);
+    const turn_id = user?.id ?? user?.messageID;
+    if (notes.get(sessionID)?.prompt !== prompt || notes.get(sessionID)?.turn_id !== turn_id) {
+      const context = await hook("UserPromptSubmit",sessionID,{prompt,turn_id});
+      notes.set(sessionID,{prompt,context,turn_id});
     }
     const content = notes.get(sessionID)?.context;
     if (content) system.push({type:"text",text:content});
   });
-  await tool.hook("execute.after", async ({sessionID,tool,input,status}) => {
-    if (status==="completed" && ["edit","write","apply_patch"].includes(tool))
-      await hook("PostToolUse",sessionID,{tool_name:tool,tool_input:{filePath:input?.filePath}});
+  await tool.hook("execute.after", async ({sessionID,tool,input,status,output,result,id,callID}) => {
+    if (!["completed","error"].includes(status) || !["edit","write","apply_patch","read","bash","shell"].includes(tool)) return;
+    const shell = tool==="bash" || tool==="shell";
+    await hook(status==="error"?"PostToolUseFailure":"PostToolUse",sessionID,{
+      tool_name:tool,tool_use_id:callID??id,turn_id:notes.get(sessionID)?.turn_id,
+      tool_input:{filePath:input?.filePath??input?.path,patchText:input?.patchText,command:input?.command},
+      tool_response:{
+        exit_code:result?.metadata?.exit??result?.output?.exitCode??output?.metadata?.exit,
+        stdout:shell && typeof result?.output?.output==="string" ? result.output.output.slice(-4096) : undefined
+      }
+    });
   });
   await session.hook("experimental.idle", async ({sessionID}) => {
+    const turn_id = notes.get(sessionID)?.turn_id;
     notes.delete(sessionID);
     const messages = await session.context({sessionID});
     const last = messages.findLast(m=>m.type==="assistant" || m.type==="user");
     if (last?.type==="assistant" && !last.error)
-      await hook("Stop",sessionID,{last_assistant_message:text(last)});
+      await hook("Stop",sessionID,{last_assistant_message:text(last),turn_id});
   });
 }};
 "#)

@@ -7,9 +7,47 @@ priv const REVIEW: str = r#"CASE
     WHEN type IN ('preference','config') THEN datetime('now','+3 months') END"#
 
 priv fn snapshot(db: u64, id: str) needs { Native } fails { Error } {
-    let _ = one(db,r#"INSERT INTO observation_versions(observation_id,title,content,version,created_at)
-        SELECT id,title,content,(SELECT coalesce(max(version),0)+1 FROM observation_versions WHERE observation_id=?1),
-            datetime('now') FROM observations WHERE id=?1"#,[id.clone()])?
+    // Historical context requires the same permission at the time of writing
+    // and at the time of reading. Legacy versions have no such evidence.
+    let visible="o.deleted_at IS NULL $ELIGIBLE"
+    let _ = one(db,"INSERT INTO observation_versions(observation_id,title,content,details,context_project,version,created_at)
+        SELECT id,title,content,details,iif($visible,project,NULL),
+          (SELECT coalesce(max(version),0)+1 FROM observation_versions WHERE observation_id=?1),
+          datetime('now') FROM observations o WHERE id=?1",[id.clone()])?
+}
+
+priv const EVIDENCE_LISTS: str = "facts concepts files_read files_modified files_referenced next_steps investigated learned completed procedure"
+
+// Never pass model-supplied JSON through to the store as an opaque payload.
+priv fn evidence(a: std.json.Value) -> str fails { Error } {
+    let data = field(a,"details")
+    if data.is_null() { return "" }
+    let raw = data.encode()
+    if !data.is_object() || raw.len()>16384 { fail Error { message: "invalid or oversized details" } }
+    let count: u64 = 0
+    for key in std.text.split_whitespace("source outcome check_id turn_key $EVIDENCE_LISTS") {
+        if data.get_view(key) is .None { continue }
+        count += 1
+        let value = field(data,key)
+        if key=="check_id" || key=="turn_key" {
+            let id=text(data,key)
+            if id.len()!=24 || (std.enc.hex_decode_vec(id) ?? Vec<u8>.new()).len()!=12 { fail Error { message:"invalid details.$key" } }
+        } else if key=="source" || key=="outcome" {
+            let entry = text(data,key)
+            let allowed = if key=="source" { " user assistant tool manual " } else { " passed failed completed unknown " }
+            if entry=="" || entry.contains(" ") || !allowed.contains(" $entry ") { fail Error { message: "invalid details.$key" } }
+        } else {
+            if !value.is_array() || value.len()>64 { fail Error { message: "invalid details.$key" } }
+            for i in 0..value.len() {
+                let item = (value.at(i) ?? std.json.Value.Null).as_str() ?? ""
+                if item.trim()=="" || item.len()>1024 || std.text.ascii_lower_str(item).contains("<private") || item.contains("\x00") {
+                    fail Error { message: "invalid details.$key item" }
+                }
+            }
+        }
+    }
+    if count!=data.len() { fail Error { message: "unknown details field" } }
+    raw
 }
 
 priv fn save(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
@@ -24,10 +62,16 @@ priv fn save(db: u64, a: std.json.Value, project: str) -> str needs { Native } f
     let key = topic(text(a,"topic_key"))
     let org = text(a,"org")
     let hash = digest(content)
+    let details = evidence(a)?
+    if !field(a,"embedding_parts").is_null() && field(a,"embedding").is_null() {
+        fail Error { message: "passage vectors require a primary embedding" }
+    }
     let op = text(a,"operation_id")
     let fp = ""
     if op != "" {
-        fp = fingerprint([sid.clone(),typ.clone(),title.clone(),content.clone(),tool.clone(),project.clone(),area.clone(),key.clone()])
+        let fields: Vec<str> = [sid.clone(),typ.clone(),title.clone(),content.clone(),tool.clone(),project.clone(),area.clone(),key.clone()]
+        if details!="" { fields.push(details.clone()) }
+        fp = fingerprint(fields)
         let existing = one(db,"SELECT fingerprint FROM observation_save_operations WHERE operation_id=?",[op.clone()])?
         if existing != "" {
             if existing != fp { fail Error { message: "observation operation id conflicts with a different payload" } }
@@ -44,20 +88,36 @@ priv fn save(db: u64, a: std.json.Value, project: str) -> str needs { Native } f
             ORDER BY datetime(updated_at) DESC,datetime(created_at) DESC LIMIT 1"#,[key.clone(),owner.clone(),area.clone(),org.clone()])?
     }
     if id != "" {
-        snapshot(db,id)?
-        let _ = one(db,"UPDATE observations SET session_id=?,type=?,title=?,content=?,tool_name=nullif(?,''),org=nullif(?,''),topic_key=?,normalized_hash=?,revision_count=revision_count+1,last_seen_at=datetime('now'),updated_at=$NOW WHERE id=?",
-            [sid,typ,title,content,tool,org,key,hash,id.clone()])?
+        let previous = one(db,"SELECT session_id FROM observations WHERE id=?",[id.clone()])?
+        // Compare with the current value only. A -> B -> A is still a
+        // revision. Replaying a hook without a turn ID is not a new vote.
+        let repeated=key.starts_with("auto/") && one(db,"SELECT 1 FROM observations WHERE id=? AND type=? AND content=? AND ifnull(details,'')=?",
+            [id.clone(),typ.clone(),content.clone(),details.clone()])?=="1"
+        if repeated {
+            if op=="" && previous==sid { return id }
+            // Only explicit user repetitions reinforce an approved rule.
+            // Never reopen a dismissed one just because another host saw it.
+            let _=one(db,"UPDATE observations SET session_id=?,duplicate_count=duplicate_count+1,last_seen_at=datetime('now'),updated_at=$NOW,
+                rule_history=iif(rule_state='approved' AND json_extract(details,'$.source')='user',
+                    json_insert($HISTORY,'$[#]',unixepoch()),rule_history) WHERE id=?",[sid.clone(),id.clone()])?
+        } else {
+            snapshot(db,id)?
+            let _ = one(db,"UPDATE observations SET session_id=?,type=?,title=?,content=?,tool_name=nullif(?,''),org=nullif(?,''),topic_key=?,normalized_hash=?,details=nullif(?,''),rule_state=NULL,rule_history=NULL,embedding=NULL,embedding_model=NULL,embedding_created_at=NULL,revision_count=revision_count+1,last_seen_at=datetime('now'),updated_at=$NOW WHERE id=?",
+                [sid,typ,title,content,tool,org,key,hash,details,id.clone()])?
+        }
+        if previous!=text(a,"session_id") { refresh_summary(db,previous)? }
     } else {
         id = one(db,r#"SELECT id FROM observations WHERE normalized_hash=? AND ifnull(project,'')=?
-            AND scope=? AND ifnull(org,'')=? AND type=? AND title=? AND deleted_at IS NULL
+            AND scope=? AND ifnull(org,'')=? AND type=? AND title=? AND deleted_at IS NULL AND ifnull(details,'')=?
+            AND (?='' OR session_id=?)
             AND datetime(created_at)>=datetime('now','-15 minutes') ORDER BY created_at DESC LIMIT 1"#,
-            [hash.clone(),owner.clone(),area.clone(),org.clone(),typ.clone(),title.clone()])?
+            [hash.clone(),owner.clone(),area.clone(),org.clone(),typ.clone(),title.clone(),details.clone(),details.clone(),sid.clone()])?
         if id != "" {
             let _ = one(db,"UPDATE observations SET duplicate_count=duplicate_count+1,last_seen_at=datetime('now'),updated_at=$NOW WHERE id=?",[id.clone()])?
         } else {
-            id = one(db,r#"INSERT INTO observations(sync_id,session_id,type,title,content,tool_name,project,scope,org,topic_key,normalized_hash,last_seen_at)
-                VALUES('obs-'||lower(hex(randomblob(8))),?,?,?,?,nullif(?,''),?,?,nullif(?,''),nullif(?,''),?,datetime('now')) RETURNING id"#,
-                [sid,typ,title,content,tool,owner,area,org,key,hash])?
+            id = one(db,r#"INSERT INTO observations(sync_id,session_id,type,title,content,tool_name,project,scope,org,topic_key,normalized_hash,details,last_seen_at,updated_at)
+                VALUES('obs-'||lower(hex(randomblob(8))),?,?,?,?,nullif(?,''),?,?,nullif(?,''),nullif(?,''),?,nullif(?,''),datetime('now'),strftime('%Y-%m-%d %H:%M:%f000000','now')) RETURNING id"#,
+                [sid,typ,title,content,tool,owner,area,org,key,hash,details])?
             capture(db,"observation",id,a)?
             let _ = one(db,"UPDATE observations SET review_after=$REVIEW WHERE id=? AND ($REVIEW) IS NOT NULL",[id.clone()])?
         }
@@ -65,6 +125,10 @@ priv fn save(db: u64, a: std.json.Value, project: str) -> str needs { Native } f
     if op != "" {
         let _ = one(db,"INSERT INTO observation_save_operations(operation_id,fingerprint,observation_id) VALUES(?,?,?)",[op,fp,id.clone()])?
     }
+    if has_embedding(a) {
+        let _ = embed(db,a,id,one(db,"SELECT project FROM observations WHERE id=?",[id.clone()])?,"")?
+    }
+    refresh_summary(db,text(a,"session_id"))?
     id
 }
 
@@ -106,7 +170,11 @@ priv fn edit(db: u64, id: str, a: std.json.Value, old: std.json.Value, project: 
     if !field(a,"project").is_null() && project != text(old,"project") { fail Error { message: "observation project cannot be reassigned" } }
     if !field(a,"scope").is_null() { area = normalize_scope(text(a,"scope")) }
     if !field(a,"topic_key").is_null() { key = topic(text(a,"topic_key")) }
-    if title != text(old,"title") || body != text(old,"content") { snapshot(db,id)? }
+    let modified = title != text(old,"title") || body != text(old,"content")
+    if modified { snapshot(db,id)? }
+    if modified || area!=text(old,"scope") || typ!=text(old,"type") || key!=text(old,"topic_key") {
+        let _ = one(db,"UPDATE observations SET details=iif(?='true',NULL,details),rule_state=NULL,rule_history=NULL,embedding=NULL,embedding_model=NULL,embedding_created_at=NULL WHERE id=?",["$modified",id.clone()])?
+    }
     let hash = digest(body)
     let _ = one(db,"UPDATE observations SET type=?,title=?,content=?,scope=?,topic_key=nullif(?,''),normalized_hash=?,revision_count=revision_count+1,updated_at=$NOW WHERE id=?",
         [typ,title,body,area,key,hash,id.clone()])?
@@ -123,7 +191,11 @@ priv fn mutate(db: u64, tool: str, id: str, a: std.json.Value, project: str) -> 
         fail Error { message: "expected_project must be a valid non-empty project name" }
     }
     if expected != text(old,"project") { fail Error { message: "expected_project does not match observation owner" } }
-    if tool == "mem_update" { return edit(db,id,a,old,project)? }
+    if tool == "mem_update" {
+        let result = edit(db,id,a,old,project)?
+        refresh_summary(db,text(old,"session_id"))?
+        return result
+    }
     if hard {
         let _ = one(db,"INSERT OR REPLACE INTO sync_delete_tombstones(entity,entity_key,session_id,project,deleted_at,superseded_by_sync_id) SELECT 'observation',sync_id,session_id,project,$NOW,superseded_by_sync_id FROM observations WHERE id=?",[id.clone()])?
         let _ = one(db,"DELETE FROM observations WHERE id=?",[id.clone()])?
@@ -135,5 +207,6 @@ priv fn mutate(db: u64, tool: str, id: str, a: std.json.Value, project: str) -> 
     } else {
         let _ = one(db,"UPDATE observations SET pinned=? WHERE id=?",[if tool == "mem_pin" { "1" } else { "0" },id.clone()])?
     }
+    if tool=="mem_delete" { refresh_summary(db,text(old,"session_id"))? }
     "null"
 }

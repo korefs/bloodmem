@@ -1,0 +1,113 @@
+namespace cli
+
+priv fn background(path: str) -> bool needs { std.sys.Env } {
+    let enabled=env("BLOODMEM_ASYNC",if path.starts_with("https://") { "0" } else { "1" })
+    enabled=="1" && (env("BLOODMEM_EXTRACTOR")!="" || env("BLOODMEM_MODEL_URL")!="")
+}
+
+priv fn observer_key(path: str) -> str needs { std.sys.Env } {
+    let settings: Vec<str> = [path.clone(),env("BLOODMEM_MODEL_URL"),env("BLOODMEM_MODEL"),
+        env("BLOODMEM_EXTRACTOR"),env("BLOODMEM_EMBEDDING_URL"),env("BLOODMEM_EMBEDDING_MODEL"),env("BLOODMEM_CAPTURE_PROMPTS")]
+    if tool_context() { settings.push("tool-context") }
+    "bloodmem/${std.enc.hex_str(std.crypto.sha256(std.json.encode(settings)))}"
+}
+
+priv fn queue_path(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { bloodmem.Error } {
+    if !path.starts_with("https://") { return path.clone() }
+    let base=env("BLOODMEM_HOME","${env("HOME")}/.local/share/bloodmem")
+    if !base.starts_with("/") { fail bloodmem.Error { message:"use an absolute BLOODMEM_HOME" } }
+    std.sys.Fs.make_dir_all(base) ?? fail bloodmem.Error { message:"cannot create local observer queue" }
+    "$base/queue-${std.enc.hex_str(std.crypto.sha256(path))}.db"
+}
+
+priv fn executable() -> str needs { std.sys.Env, std.sys.Fs, std.sys.FsSys } fails { bloodmem.Error } {
+    let arg0=(std.os.argv0_bytes() ?? fail bloodmem.Error { message: "missing executable" }).to_str() ?? fail bloodmem.Error { message: "invalid executable" }
+    let bin = if arg0.contains("/") { arg0.clone() } else { std.sys.which(arg0,.BinaryOnly) ?? fail bloodmem.Error { message: "executable not found" } }
+    std.sys.Fs.resolve(bin) ?? fail bloodmem.Error { message:"cannot resolve executable" }
+}
+
+// Only the executable and target are positional arguments. No payload or
+// credential on the command line, and no open pipe back to the harness.
+priv fn launch_worker(path: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys } fails { bloodmem.Error } {
+    let cmd=std.sys.command("/bin/sh")
+    cmd.args=["-c","umask 077; \"$$0\" \"$$1\" worker </dev/null >/dev/null 2>&1 &",executable()?,path.clone()]
+    cmd.timeout_ns=1500000000
+    let out=std.sys.run_bytes(cmd,1000) ?? fail bloodmem.Error { message:"observer queued but launch failed" }
+    if out.status is .Code { code } && code==0 && !out.timed_out { return }
+    fail bloodmem.Error { message:"observer queued but launch failed" }
+}
+
+priv struct Event { host: str, sid: str, project: str, turn: str }
+
+// On the last attempt keep grounded facts available during a model outage.
+// Never silently change an explicitly chosen external extractor.
+priv fn extract_notes(source: str, role: str, activity: Activity, last: bool) -> Vec<Note> needs { std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
+    if last && role=="assistant" && env("BLOODMEM_MODEL_URL")!="" && env("BLOODMEM_EXTRACTOR")=="" {
+        return observe(source,role,activity) ?? local_notes(source)
+    }
+    observe(source,role,activity)?
+}
+
+priv fn learn(path: str, event_data: Event, source: str, role: str) needs { bloodmem.Native, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys } fails { bloodmem.Error } {
+    let Event { host,sid,project,turn }=event_data
+    let key=if role=="assistant" { turn_key(sid,turn) } else { "" }
+    if !background(path) {
+        let notes=extract_notes(source,role,turn_activity(path,event_data,key),true)?
+        if notes.len()==0 { return }
+        start_session(path,sid,project)?
+        for n in notes { let _=memory(path,"mem_save",observation(host,sid,project,n,turn))? }
+        return
+    }
+    start_session(path,sid,project)?
+    let event=std.enc.hex_str(std.crypto.sha256("$sid\n$role\n$turn\n$source"))
+    let text=source.clone()
+    // Escaping quotes, backslashes and control characters can make the JSON
+    // larger than the queue's 32 KiB envelope even for a short transcript.
+    while quote(text).len()>32000 { text=bloodmem.clip(text,text.len()*3/4) }
+    let payload="{\"host\":${quote(host)},\"role\":${quote(role)},\"text\":${quote(text)},\"turn_key\":${quote(key)}}"
+    let job=json("{\"event\":\"hook/$event\",\"session_id\":${quote(sid)},\"project\":${quote(project)},\"scope\":\"project\",\"provider\":${quote(observer_key(path))},\"model\":${quote(env("BLOODMEM_MODEL"))},\"payload\":$payload}")?
+    let state=bloodmem.work(queue_path(path)?,.Capture,job)?
+    if state=="pending" || state=="retry" { launch_worker(path)? }
+}
+
+priv fn process_job(path: str, queue: str, job: std.json.Value, receipt: std.json.Value) needs { bloodmem.Native, std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
+    let payload=bloodmem.field(job,"payload")
+    let event=Event { host:bloodmem.text(payload,"host"),sid:bloodmem.text(job,"session_id"),
+        project:bloodmem.text(job,"project"),turn:bloodmem.text(job,"event") }
+    let activity=turn_activity(path,event,bloodmem.text(payload,"turn_key"))
+    let notes=extract_notes(bloodmem.text(payload,"text"),bloodmem.text(payload,"role"),activity,bloodmem.field(job,"attempts").encode()=="3")?
+    if notes.len()==0 { let _=bloodmem.work(queue,.Skip,receipt)?; return }
+    let batch=Vec<str>.new()
+    for note in notes {
+        let raw=observation(event.host,event.sid,event.project,note,event.turn)
+        let item=prepare("mem_save",json(raw)?)?
+        if path.starts_with("https://") { let _=remote(path,"mem_save",item)? }
+        else { batch.push(item.encode()) }
+    }
+    if path.starts_with("https://") { let _=bloodmem.work(queue,.Delivered,receipt)? }
+    else {
+        let publish=put(receipt,"observations","[${std.text.join(batch,",")}]")?
+        let _=bloodmem.work(queue,.Publish,publish)?
+    }
+}
+
+priv fn observer_command(path: str, action: str) -> str needs { bloodmem.Native, std.sys.Fs, std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
+    let queue=queue_path(path)?
+    if action=="worker" {
+        if env("BLOODMEM_DISABLED")=="1" { fail bloodmem.Error { message:"memory disabled" } }
+        let args=json("{\"provider\":${quote(observer_key(path))}}")?
+        loop {
+            let raw=bloodmem.work(queue,.Claim,args)?
+            if raw=="" { break }
+            let job=json(raw)?
+            let receipt=json("{\"event\":${bloodmem.field(job,"event").encode()},\"lease\":${bloodmem.field(job,"lease").encode()}}")?
+            try { process_job(path,queue,job,receipt)? } catch {
+                bloodmem.Error { message } => {
+                    let _=bloodmem.work(queue,.Retry,put(receipt,"reason",quote("observer failed"))?)?
+                    fail bloodmem.Error { message }
+                }
+            }
+        }
+    }
+    bloodmem.work(queue,.Status,json("{}")?)?
+}

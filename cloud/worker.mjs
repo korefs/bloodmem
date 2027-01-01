@@ -17,6 +17,7 @@ function runtime(sql) {
       return n === m && crypto.subtle.timingSafeEqual(bytes(a, n), bytes(b, m));
     },
     bm_normalize(p, n) { return stage(text(p, n).normalize("NFC")); },
+    bm_decompose(p, n) { return stage(text(p, n).normalize("NFD")); },
     bm_read(p, n) { bytes(p, n).set(pending); },
     bm_bind(p, n) { bindings.push(text(p, n)); },
     bm_step(p, n) {

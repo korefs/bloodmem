@@ -2,7 +2,7 @@ Package {
     name: "bloodmem"
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["sqlite3_*", "utf8proc_NFC", "free"]
+        symbols: ["sqlite3_*", "utf8proc_NFC", "utf8proc_NFD", "free"]
         common: Link { libs: ["sqlite3", "utf8proc"] }
     }
 }

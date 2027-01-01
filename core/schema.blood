@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ended_at   TEXT,
     summary    TEXT,
     runtime_lease_expires_at TEXT,
-    local_creation_project TEXT
+    local_creation_project TEXT,
+    summary_auto INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS observations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,6 +48,9 @@ CREATE TABLE IF NOT EXISTS observations (
     embedding_model TEXT,
     embedding_created_at TEXT,
     org TEXT,
+    details TEXT,
+    rule_state TEXT,
+    rule_history TEXT,
     FOREIGN KEY (session_id) REFERENCES sessions(id)
 );
 CREATE TABLE IF NOT EXISTS observation_versions (
@@ -54,6 +58,8 @@ CREATE TABLE IF NOT EXISTS observation_versions (
     observation_id INTEGER NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
     title          TEXT,
     content        TEXT NOT NULL,
+    details        TEXT,
+    context_project TEXT,
     version        INTEGER NOT NULL,
     created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(observation_id, version)
@@ -61,6 +67,8 @@ CREATE TABLE IF NOT EXISTS observation_versions (
 CREATE TABLE IF NOT EXISTS user_prompts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     sync_id    TEXT,
+    embedding  TEXT,
+    embedding_model TEXT,
     source_inbox_id TEXT,
     local_creation_session_id TEXT,
     local_creation_inbox_id TEXT,
@@ -140,6 +148,7 @@ CREATE VIRTUAL TABLE observations_fts USING fts5(
     type,
     project,
     topic_key,
+    details,
     tokenize='trigram remove_diacritics 1',
     content='observations',
     content_rowid='id'
@@ -153,21 +162,21 @@ CREATE VIRTUAL TABLE prompts_fts USING fts5(
 );
 CREATE TRIGGER obs_fts_insert AFTER INSERT ON observations
     WHEN new.deleted_at IS NULL BEGIN
-    INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key)
-    VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key);
+    INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key, details)
+    VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key, new.details);
 END;
 CREATE TRIGGER obs_fts_delete BEFORE DELETE ON observations
     WHEN old.deleted_at IS NULL BEGIN
     DELETE FROM observations_fts WHERE rowid = old.id;
 END;
-CREATE TRIGGER obs_fts_update BEFORE UPDATE ON observations
+CREATE TRIGGER obs_fts_update BEFORE UPDATE OF id,title,content,tool_name,type,project,topic_key,details,deleted_at ON observations
     WHEN old.deleted_at IS NULL BEGIN
     DELETE FROM observations_fts WHERE rowid = old.id;
 END;
-CREATE TRIGGER obs_fts_update_insert AFTER UPDATE ON observations
+CREATE TRIGGER obs_fts_update_insert AFTER UPDATE OF id,title,content,tool_name,type,project,topic_key,details,deleted_at ON observations
     WHEN new.deleted_at IS NULL BEGIN
-    INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key)
-    VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key);
+    INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key, details)
+    VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key, new.details);
 END;
 CREATE TRIGGER prompt_fts_insert AFTER INSERT ON user_prompts BEGIN
     INSERT INTO prompts_fts(rowid, content, project)
@@ -176,10 +185,10 @@ END;
 CREATE TRIGGER prompt_fts_delete BEFORE DELETE ON user_prompts BEGIN
     DELETE FROM prompts_fts WHERE rowid = old.id;
 END;
-CREATE TRIGGER prompt_fts_update BEFORE UPDATE ON user_prompts BEGIN
+CREATE TRIGGER prompt_fts_update BEFORE UPDATE OF content, project ON user_prompts BEGIN
     DELETE FROM prompts_fts WHERE rowid = old.id;
 END;
-CREATE TRIGGER prompt_fts_update_insert AFTER UPDATE ON user_prompts BEGIN
+CREATE TRIGGER prompt_fts_update_insert AFTER UPDATE OF content, project ON user_prompts BEGIN
     INSERT INTO prompts_fts(rowid, content, project)
     VALUES (new.id, new.content, new.project);
 END;
@@ -212,10 +221,25 @@ priv fn fts_current(db: u64) -> bool needs { Native } fails { Error } {
 priv fn install_fts(db: u64) needs { Native } fails { Error } {
     script(db,FTS)?
     script(db,r#"
-        INSERT INTO observations_fts(rowid,title,content,tool_name,type,project,topic_key)
-            SELECT id,title,content,tool_name,type,project,topic_key FROM observations WHERE deleted_at IS NULL;
+        INSERT INTO observations_fts(rowid,title,content,tool_name,type,project,topic_key,details)
+            SELECT id,title,content,tool_name,type,project,topic_key,details FROM observations WHERE deleted_at IS NULL;
         INSERT INTO prompts_fts(rowid,content,project) SELECT id,content,project FROM user_prompts;
     "#)?
+}
+
+priv fn upgrade_v1(db: u64) needs { Native } fails { Error } {
+    script(db,DROP_FTS)?
+    script(db,r#"
+        ALTER TABLE sessions ADD COLUMN summary_auto INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE user_prompts ADD COLUMN embedding TEXT;
+        ALTER TABLE user_prompts ADD COLUMN embedding_model TEXT;
+        ALTER TABLE observations ADD COLUMN details TEXT;
+        ALTER TABLE observations ADD COLUMN rule_state TEXT;
+        ALTER TABLE observations ADD COLUMN rule_history TEXT;
+        ALTER TABLE observation_versions ADD COLUMN context_project TEXT;
+        ALTER TABLE observation_versions ADD COLUMN details TEXT;
+    "#)?
+    install_fts(db)?
 }
 
 // BMEM. Require explicit migration for unmarked databases.
@@ -223,6 +247,11 @@ priv fn migrate(db: u64, legacy: bool) needs { Native } fails { Error } {
     let app = one(db,"PRAGMA application_id",[])?
     let version = one(db,"PRAGMA user_version",[])?
     if app == "1112360269" && version == "1" {
+        upgrade_v1(db)?
+        script(db,"PRAGMA user_version=2")?
+        return
+    }
+    if app == "1112360269" && version == "2" {
         if !fts_current(db)? {
             script(db,DROP_FTS)?
             install_fts(db)?
@@ -237,10 +266,12 @@ priv fn migrate(db: u64, legacy: bool) needs { Native } fails { Error } {
             fail Error { message: "unrecognized legacy database" }
         }
         script(db,DROP_FTS)?
-        extend(db,"sessions",["ownership_mode TEXT","runtime_lease_expires_at TEXT","local_creation_project TEXT"])?
-        extend(db,"observations",["sync_id TEXT","scope TEXT NOT NULL DEFAULT 'project'","topic_key TEXT","normalized_hash TEXT",
+        extend(db,"sessions",["summary_auto INTEGER NOT NULL DEFAULT 0","ownership_mode TEXT","runtime_lease_expires_at TEXT","local_creation_project TEXT"])?
+        extend(db,"observation_versions",["details TEXT","context_project TEXT"])?
+        extend(db,"observations",["details TEXT","rule_state TEXT","rule_history TEXT","sync_id TEXT","scope TEXT NOT NULL DEFAULT 'project'","topic_key TEXT","normalized_hash TEXT",
             "revision_count INTEGER NOT NULL DEFAULT 1","duplicate_count INTEGER NOT NULL DEFAULT 1","last_seen_at TEXT",
             "updated_at TEXT","deleted_at TEXT","review_after TEXT","expires_at TEXT","embedding BLOB","embedding_model TEXT","embedding_created_at TEXT","org TEXT","pinned BOOLEAN NOT NULL DEFAULT 0","superseded_by_sync_id TEXT"])?
+        extend(db,"user_prompts",["embedding TEXT","embedding_model TEXT"])?
         for table in ["user_prompts","prompt_tombstones"] {
             extend(db,table,["source_inbox_id TEXT","local_creation_session_id TEXT","local_creation_inbox_id TEXT","local_creation_project TEXT"])?
         }
@@ -290,7 +321,7 @@ priv fn migrate(db: u64, legacy: bool) needs { Native } fails { Error } {
     script(db,r#"
         UPDATE user_prompts SET sync_id='prompt-'||lower(hex(randomblob(16))) WHERE ifnull(sync_id,'')='';
         PRAGMA application_id=1112360269;
-        PRAGMA user_version=1;
+        PRAGMA user_version=2;
     "#)?
     install_fts(db)?
     if one(db,"SELECT count(*) FROM pragma_foreign_key_check",[])? != "0" { fail Error { message: "foreign key check failed" } }
