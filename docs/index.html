@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bloodmem — Persistent local memory for AI agents</title>
+  <meta name="description" content="Give AI agents memory across sessions. Save, search, and revisit decisions in one local SQLite file through the CLI or MCP.">
+  <meta name="theme-color" content="#08080a">
+  <link rel="canonical" href="https://korefs.github.io/bloodmem/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://korefs.github.io/bloodmem/">
+  <meta property="og:title" content="Bloodmem — Memory that stays local">
+  <meta property="og:description" content="Persistent local memory for AI agents. One SQLite file, accessible from the CLI and MCP.">
+  <meta property="og:image" content="https://korefs.github.io/bloodmem/assets/social.jpg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="assets/mark.png">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/instrument.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+  <script src="waves.js" defer></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.3" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.8.1-.8.1-.8 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.2-3.2 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 5.9 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.4 5.8.5.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.6q0-1.5 1.4-.7l12 7.3q1.2.8 0 1.6l-12 7.3q-1.4.8-1.4-.7Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  </svg>
+  <a class="skip" href="#main" data-pt="Ir para o conteúdo">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a href="#top" class="brand"><img src="assets/mark.png" width="38" height="38" alt="">Bloodmem</a>
+      <nav id="navigation" aria-label="Main">
+        <a href="#features" data-pt="Recursos">Features</a>
+        <a href="#demo" data-pt="Como funciona">How it works</a>
+        <a href="#quickstart" data-pt="Instalação">Quickstart</a>
+        <a href="https://github.com/korefs/bloodmem#readme">Docs <svg aria-hidden="true"><use href="#external"/></svg></a>
+      </nav>
+      <div class="tools">
+        <button id="language" aria-label="EN — Mudar para português" title="Mudar para português" hidden><svg aria-hidden="true"><use href="#globe"/></svg><span>EN</span></button>
+        <a class="github button" href="https://github.com/korefs/bloodmem" aria-label="GitHub"><svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span></a>
+        <button id="menu" aria-controls="navigation" aria-label="Menu" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <div class="scene" aria-hidden="true">
+        <canvas id="waves"></canvas>
+        <div class="light"></div>
+        <img class="ruby" src="assets/ruby.webp" width="900" height="1125" alt="" fetchpriority="high">
+      </div>
+      <div class="wrap intro">
+        <div class="copy">
+          <div class="version"><i></i>v0.1.0<span></span><a href="https://blood-lang.org/"><b data-pt="Feito em Blood">Built with Blood</b><svg aria-hidden="true"><use href="#external"/></svg></a></div>
+          <h1 id="headline"><span data-pt="Memória que">Memory that</span><br><span data-pt="fica com ">stays </span><em data-pt="você.">local.</em></h1>
+          <p data-pt="Seus agentes de IA lembram das decisões entre sessões. Salve e consulte tudo em um único arquivo SQLite na sua máquina.">Give your AI agents persistent memory across sessions. Save and recall decisions in a single SQLite file on your machine.</p>
+          <div class="actions">
+            <a href="#quickstart" class="button primary"><span data-pt="Começar">Get started</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+            <a href="#demo" class="button"><svg aria-hidden="true"><use href="#play"/></svg><span data-pt="Ver demo">View demo</span></a>
+          </div>
+        </div>
+        <button id="motion" hidden><svg aria-hidden="true"><use href="#pause"/></svg></button>
+      </div>
+    </section>
+
+    <section id="features" aria-label="Features">
+      <div class="wrap features">
+        <article>
+          <svg viewBox="0 0 28 28" aria-hidden="true"><ellipse cx="14" cy="6.5" rx="10" ry="4"/><path d="M4 6.5v15c0 2.2 4.5 4 10 4s10-1.8 10-4v-15M4 14c0 2.2 4.5 4 10 4s10-1.8 10-4"/></svg>
+          <h2 data-pt="Armazenamento local">Local storage</h2>
+          <p data-pt="Escolha onde guardar seu banco SQLite. Sem servidor para manter.">Keep your SQLite file where you want it. No server to run.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m19 19 6 6M8 10.5h8M8 14h5"/></svg>
+          <h2 data-pt="Busca textual">Full-text search</h2>
+          <p data-pt="Busque por palavras ou trechos com FTS5, mesmo sem acentos.">Find words and phrases with FTS5, even without accents.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 4v7h7M3.5 10.5A11 11 0 1 1 3.4 18M14 8v6l4.5 2.5"/></svg>
+          <h2 data-pt="Histórico de versões">Version history</h2>
+          <p data-pt="Atualize uma decisão e reveja como ela mudou ao longo do tempo.">Revisit earlier versions when a decision changes.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="4.5" width="24" height="19" rx="3"/><path d="m7 10 4 4-4 4m7 0h6"/></svg>
+          <h2 data-pt="CLI e MCP">CLI &amp; MCP</h2>
+          <p data-pt="Use as mesmas 28 ferramentas no terminal ou no seu agente.">Use the same 28 tools from your terminal or an MCP client.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap section" id="demo">
+      <div class="section-head">
+        <p class="eyebrow" data-pt="Como funciona">How it works</p>
+        <h2 data-pt="Outra sessão, o mesmo contexto.">New session, same context.</h2>
+      </div>
+      <div class="demo-layout">
+        <div class="steps" role="group" aria-label="Demo">
+          <button aria-pressed="true"><span>01</span><strong data-pt="Salve uma decisão">Save a decision</strong><small data-pt="Um agente registra a regra de cache do cardápio.">An agent saves the cache policy for a café menu.</small></button>
+          <button aria-pressed="false"><span>02</span><strong data-pt="Busque em outra sessão">Recall it later</strong><small data-pt="Outro agente encontra a regra ao buscar “cafe” sem acento.">A different agent finds it by searching for “cafe” without the accent.</small></button>
+          <button aria-pressed="false"><span>03</span><strong data-pt="Revise a decisão">Revise the policy</strong><small data-pt="A chave do assunto mantém o mesmo ID e preserva a versão anterior.">Reusing the topic key keeps the same ID and preserves the previous version.</small></button>
+        </div>
+        <div class="terminal">
+          <div class="term-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>bloodmem <b>/</b> <span data-pt="exemplo">example</span></span><button id="replay" aria-label="Replay demo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></svg></button></div>
+          <pre id="output" tabindex="0"><code>$ bin/bloodmem memory.db mem_session_start '{"id":"s1","project":"shop"}'</code></pre>
+          <div class="term-foot"><span id="step-count">01 / 03</span><button id="next"><span data-pt="Próximo">Next step</span><svg aria-hidden="true"><use href="#arrow"/></svg></button></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="wrap section install">
+        <div class="section-head">
+          <p class="eyebrow" data-pt="Instalação">Quickstart</p>
+          <h2 data-pt="Comece no terminal.">Start in your terminal.</h2>
+          <p data-pt="Compile o Bloodmem com o Blood 0.0.30 e consulte seu primeiro banco de dados local.">Build Bloodmem with Blood 0.0.30 and query your first local database.</p>
+          <a class="inline" href="https://github.com/korefs/bloodmem#connect-an-agent-over-mcp"><span data-pt="Conectar um agente via MCP">Connect an agent over MCP</span><svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <div class="setup">
+          <div class="platforms" role="group" aria-label="Platform">
+            <button aria-pressed="true">macOS</button>
+            <button aria-pressed="false">Ubuntu</button>
+            <button id="copy-code"><svg aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite" data-pt="Copiar">Copy</span></button>
+          </div>
+          <p id="requires" data-pt="Apple Silicon · Requer Homebrew e as ferramentas de linha de comando do Xcode.">Apple Silicon · Requires Homebrew and Xcode Command Line Tools.</p>
+          <pre tabindex="0"><code id="commands">brew install sqlite utf8proc
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.30
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/korefs/bloodmem.git
+cd bloodmem
+make build
+install -d -m 700 "$HOME/.local/share/bloodmem"
+bin/bloodmem "$HOME/.local/share/bloodmem/memory.db" mem_stats</code></pre>
+          <a class="inline" href="https://github.com/korefs/bloodmem#your-first-session"><span data-pt="Crie sua primeira sessão">Create your first session</span><svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="#top" class="brand"><img src="assets/mark.png" width="30" height="30" alt="">Bloodmem</a>
+    <a href="https://github.com/korefs/bloodmem#readme" data-pt="Documentação">Documentation</a>
+    <a href="https://github.com/korefs/bloodmem">GitHub</a>
+    <a href="#top" class="inline"><span data-pt="Topo">Back to top</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>
