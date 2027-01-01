@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/bloodmem.png" width="128" height="128" alt="">
+  <img src="assets/icon.svg" width="128" height="128" alt="">
 </p>
 
 <h1 align="center">Bloodmem</h1>

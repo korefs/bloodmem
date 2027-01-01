@@ -172,7 +172,7 @@
     };
     if (i === 1) {
       const logo = document.createElement('img');
-      logo.src = 'assets/mark.png';
+      logo.src = 'assets/icon.svg';
       logo.alt = '';
       const title = document.createElement('strong');
       title.textContent = localized('Session closed', 'Sessão encerrada');

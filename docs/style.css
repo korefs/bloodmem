@@ -149,7 +149,7 @@ code{font:inherit}
 #chat p:before{position:absolute;left:0;color:var(--red);content:"❯"}
 #chat .answer:before{content:"✦";color:#eee}
 #chat .memory{color:#c6c2ca;font-size:.9em;line-height:1.6;padding-block:6px}
-#chat .memory:before{content:"";background:url(assets/mark.png) center/contain no-repeat;width:1.55em;height:1.55em;left:-.35em;filter:brightness(1.35)}
+#chat .memory:before{content:"";background:url(assets/icon.svg) center/contain no-repeat;width:1.55em;height:1.55em;left:-.35em;filter:brightness(1.35)}
 #chat .shell{padding:12px 16px 12px 40px;background:linear-gradient(90deg,#ff394f14,#ff394f03);border:1px solid #ff394f3d;border-radius:8px}
 #chat .shell:before{content:"$";left:16px;color:#ff7586}
 #chat .shell mark{background:none;color:#ffd6dd;padding:0}
