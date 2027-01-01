@@ -50,8 +50,9 @@ nav a:hover,footer a:hover,.version a:hover,#language:hover{color:white}
 .hero{position:relative;overflow:hidden;isolation:isolate;--center:calc(50% + min(22.6vw,314px))}
 .scene{position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 39% 66% at var(--center) 54%,#44040d6e,transparent 95%),var(--bg)}
 .ruby,.light{position:absolute;left:var(--center);transform:translate(-50%,-50%)}
-.ruby{top:46%;height:78%;width:auto;mix-blend-mode:screen;animation:hovering 6s ease-in-out infinite;transition:opacity .4s}
-.show-video .ruby{opacity:0}
+.ruby{top:46%;height:78%;aspect-ratio:4/5;pointer-events:auto;mix-blend-mode:screen;transition:opacity .4s,visibility .4s}
+.ruby img{animation:hovering 6s ease-in-out infinite;display:block;width:100%;height:100%}
+.show-video .ruby{opacity:0;visibility:hidden;pointer-events:none}
 .show-video .light{visibility:hidden}
 #hero-video{
   position:absolute;left:var(--center);top:49%;transform:translate(-50%,-50%);
@@ -62,11 +63,11 @@ nav a:hover,footer a:hover,.version a:hover,#language:hover{color:white}
 .show-video #hero-video{opacity:1;visibility:visible}
 .light{height:8%;width:36%;top:85%;background:radial-gradient(ellipse,#ff081d50 0%,#e4062022 27%,transparent 69%);filter:blur(6px);animation:breathe 6s ease-in-out infinite}
 #waves{position:absolute;inset:0;width:100%;height:100%}
-@keyframes hovering{0%,100%{transform:translate(-50%,-48.6%)}50%{transform:translate(-50%,-51.4%)}}
+@keyframes hovering{0%,100%{transform:translateY(1.4%)}50%{transform:translateY(-1.4%)}}
 @keyframes breathe{0%,100%{opacity:1}50%{opacity:.5}}
 .still .scene *{animation-play-state:paused}
-.intro{display:flex;align-items:center;position:relative;min-height:clamp(610px,48vw,730px);padding-block:76px 90px}
-.copy{position:relative;z-index:1}
+.intro{pointer-events:none;display:flex;align-items:center;position:relative;min-height:clamp(610px,48vw,730px);padding-block:76px 90px}
+.copy{pointer-events:auto;position:relative;z-index:1}
 .version{width:max-content;gap:10px;font:450 12px/1 var(--mono);letter-spacing:0;color:#eeeef2}
 .version i{width:7px;height:7px;border-radius:50%;background:var(--red);box-shadow:0 0 0 4px #ff29361c,0 0 15px #e90e25;margin:0 3px 0 5px}
 .version span{height:13px;width:1px;background:#ffffff35;margin:0 2px}

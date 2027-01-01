@@ -152,7 +152,6 @@ bloodmem version`;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const hero = $('.hero');
   const video = $('#hero-video');
-  const viewDemo = $('#view-demo');
   let videoTimer, inView = false;
   function scheduleVideo() {
     clearTimeout(videoTimer);
@@ -174,19 +173,22 @@ bloodmem version`;
     reduced.removeEventListener('change', scheduleVideo);
     hero.classList.add('show-video');
     if (manual) {
-      if (!video.paused) video.currentTime = 0;
+      video.currentTime = 0;
       video.scrollIntoView({block: 'nearest'});
     }
     video.play().catch(error => {
       if (!manual && error.name !== 'AbortError') hero.classList.remove('show-video');
     });
   }
-  viewDemo.addEventListener('click', event => {
+  all('[aria-controls="hero-video"]').forEach(link => link.addEventListener('click', event => {
     if (video.error) return;
     event.preventDefault();
     playVideo(true);
+  }));
+  video.addEventListener('play', () => clearTimeout(videoTimer));
+  video.addEventListener('ended', () => {
+    videoTimer = setTimeout(() => hero.classList.remove('show-video'), 5000);
   });
-  video.addEventListener('ended', () => hero.classList.remove('show-video'));
 
   let index = 0, typing = 0, advance = 0;
   function walkthrough() {
