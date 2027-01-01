@@ -73,9 +73,6 @@ h1 em{font:italic 400 1.14em/.78 Instrument,Georgia,serif;letter-spacing:-.038em
 .actions svg{width:18px;height:18px;stroke-width:2}
 .primary svg{width:20px;height:20px;transition:transform .25s}
 .primary:hover svg{transform:translateX(3px)}
-#motion{position:absolute;bottom:27px;right:0;width:36px;height:36px;color:#c9c4c8;border:1px solid #ffffff2a;border-radius:50%;background:#0f0d10b3}
-#motion:hover{background:#302129;color:white}
-#motion svg{width:15px;height:15px}
 
 #features,#quickstart{border-block:1px solid var(--line);background:#0c0c0f}
 .features{display:grid;grid-template-columns:repeat(4,1fr);padding:47px 0 51px}
@@ -132,6 +129,17 @@ footer{gap:32px;padding-block:38px}
 footer .brand{margin-right:auto;color:white;font-size:20px}
 footer .inline{font-size:14px}
 footer .inline svg{transform:rotate(-90deg)}
+.harness{border-top:1px solid var(--line)}
+.harness .section-head>p:not(.eyebrow){max-width:62ch;margin-bottom:0}
+.sessions{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:44px}
+.sessions h3{margin:0;font:550 15px Inter,Arial,sans-serif;letter-spacing:-.02em;color:white}
+.sessions .result{color:#aaa9b5}
+.sessions .value{color:#ffcfac}
+.recalled{display:block;margin-top:8px;padding:10px 14px;border-left:2px solid var(--red);background:#ff133314}
+.harness-foot{display:flex;align-items:flex-start;justify-content:space-between;gap:24px 48px;margin-top:26px}
+.harness-foot p{color:var(--soft);font-size:14px;max-width:68ch}
+.harness-foot .inline{flex:none;color:#ff687a;font-size:14px}
+.harness-foot .inline:hover{color:white}
 
 @media(max-width:1050px){
   :root{--head:74px}
@@ -166,6 +174,8 @@ footer .inline svg{transform:rotate(-90deg)}
   .features p{max-width:33ch}
   .demo-layout,.install{grid-template-columns:1fr;gap:32px}
   .demo-layout{margin-top:33px}
+  .sessions{grid-template-columns:1fr;margin-top:33px}
+  .harness-foot{flex-direction:column}
   .steps button{padding-block:13px}
   .steps strong{font-size:19px}
   .steps small{max-width:none}
@@ -186,7 +196,6 @@ footer .inline svg{transform:rotate(-90deg)}
   .primary{gap:10px}
   .ruby{top:46%;height:81%}
   .light{top:85%;width:70%}
-  #motion{bottom:17px}
   .github{border:none;height:34px;background:none;box-shadow:none;padding:0 2px}
   .github span{display:none}
   .github svg{width:22px;height:22px}
@@ -224,5 +233,4 @@ footer .inline svg{transform:rotate(-90deg)}
   :root{scroll-behavior:auto}
   *{transition:none!important}
   .scene *{animation-play-state:paused}
-  .motion-enabled .scene *{animation-play-state:running}
 }

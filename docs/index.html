@@ -29,7 +29,6 @@
     <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.3" ry="9.5"/><path d="M2.5 12h19"/></symbol>
     <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.8.1-.8.1-.8 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.2-3.2 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 5.9 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.4 5.8.5.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></symbol>
     <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.6q0-1.5 1.4-.7l12 7.3q1.2.8 0 1.6l-12 7.3q-1.4.8-1.4-.7Z"/></symbol>
-    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
     <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
   </svg>
@@ -67,7 +66,6 @@
             <a href="#demo" class="button"><svg aria-hidden="true"><use href="#play"/></svg><span data-pt="Ver demo">View demo</span></a>
           </div>
         </div>
-        <button id="motion" hidden><svg aria-hidden="true"><use href="#pause"/></svg></button>
       </div>
     </section>
 
@@ -112,6 +110,35 @@
           <pre id="output" tabindex="0"><code>$ bin/bloodmem memory.db mem_session_start '{"id":"s1","project":"shop"}'</code></pre>
           <div class="term-foot"><span id="step-count">01 / 03</span><button id="next"><span data-pt="Próximo">Next step</span><svg aria-hidden="true"><use href="#arrow"/></svg></button></div>
         </div>
+      </div>
+    </section>
+
+    <section class="wrap section harness" id="ax">
+      <div class="section-head">
+        <p class="eyebrow" data-pt="No nosso harness">In our own harness</p>
+        <h2 data-pt="No ax, a memória é automática.">In ax, memory is automatic.</h2>
+        <p data-pt="O ax (Axurion) usa o Bloodmem como biblioteca. Com a memória ligada, ele guarda o que você estabelece e traz de volta na próxima sessão. O modelo não precisa chamar nenhuma ferramenta.">ax (Axurion) uses Bloodmem as a library. With memory on, it keeps what you establish and brings it back in the next session. The model never has to call a tool.</p>
+      </div>
+      <div class="sessions">
+        <article class="terminal">
+          <div class="term-head"><h3 data-pt="Sessão 1">Session 1</h3><span data-pt="você define a regra">you set the rule</span></div>
+          <pre tabindex="0"><code><span class="prompt">$ </span>ax memory on
+<span class="prompt">$ </span>ax -p <span class="value" data-pt="'Para os comprovantes Nuvila, use sempre a marca JACARANDA-47.'">'For Nuvila receipts, always use the JACARANDA-47 mark.'</span>
+
+<span class="result" data-pt="# Depois da resposta, em segundo plano"># After the reply, in the background</span>
+<span class="result" data-pt="# Salvo como registro #1 · preferência"># Saved as observation #1 · preference</span></code></pre>
+        </article>
+        <article class="terminal">
+          <div class="term-head"><h3 data-pt="Sessão 2">Session 2</h3><span data-pt="processo novo, sem histórico">new process, no history</span></div>
+          <pre tabindex="0"><code><span class="prompt">$ </span>ax -p <span class="value" data-pt="'Prepare um comprovante Nuvila.'">'Prepare a Nuvila receipt.'</span>
+
+<span class="result" data-pt="# O que o ax anexa ao pedido"># What ax attaches to the request</span>
+<span class="recalled" data-pt="[user / preference] Para os comprovantes Nuvila, use sempre a marca JACARANDA-47.">[user / preference] For Nuvila receipts, always use the JACARANDA-47 mark.</span></code></pre>
+        </article>
+      </div>
+      <div class="harness-foot">
+        <p data-pt="Exemplo resumido do nosso teste de integração, que usa um provider simulado. O recurso vem desligado. Ao ligar, a extração usa o provider configurado no ax, que pode ser remoto.">Condensed from our integration test, which uses a simulated provider. Memory is off by default. Once on, extraction goes through the provider you configured in ax, which may be remote.</p>
+        <a class="inline" href="https://github.com/korefs/bloodmem/blob/main/AX.md"><span data-pt="Ver o guia do ax">Read the ax guide (in Portuguese)</span><svg aria-hidden="true"><use href="#external"/></svg></a>
       </div>
     </section>
 

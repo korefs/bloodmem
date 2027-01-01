@@ -6,13 +6,12 @@
   if (!ctx) return;
   const scene = canvas.parentElement;
   const mark = scene.querySelector('.ruby');
-  const control = document.querySelector('#motion');
   const preference = matchMedia('(prefers-reduced-motion: reduce)');
   const dust = Array.from({ length: 310 }, () => ({
     x: Math.random(), y: Math.random(), depth: Math.random(), drift: Math.random() * 6.28
   }));
   let width, height, origin, field;
-  let time = 0, frame, last, visible = true, paused = preference.matches;
+  let time = 0, frame, last, visible = true;
   let mouse = 0, target = 0;
 
   function resize() {
@@ -99,24 +98,16 @@
 
   function sync() {
     cancelAnimationFrame(frame);
-    const active = visible && !paused && !document.hidden;
+    const active = visible && !preference.matches && !document.hidden;
     scene.closest('.hero').classList.toggle('still', !active);
-    scene.closest('.hero').classList.toggle('motion-enabled', active);
     if (active) {
       last = performance.now();
       frame = requestAnimationFrame(tick);
     }
-    const pt = document.documentElement.lang === 'pt-BR';
-    control.title = paused ? (pt ? 'Animar' : 'Play animation') : (pt ? 'Pausar animação' : 'Pause animation');
-    control.setAttribute('aria-label', control.title);
-    control.querySelector('use').setAttribute('href', paused ? '#play' : '#pause');
   }
 
-  control.hidden = false;
-  control.addEventListener('click', () => { paused = !paused; sync(); });
-  preference.addEventListener('change', e => { paused = e.matches; sync(); });
+  preference.addEventListener('change', sync);
   document.addEventListener('visibilitychange', sync);
-  document.addEventListener('languagechange', sync);
   scene.parentElement.addEventListener('pointermove', e => { target = (e.clientX - origin) / width; });
   scene.parentElement.addEventListener('pointerleave', () => { target = 0; });
   new ResizeObserver(resize).observe(scene);

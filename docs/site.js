@@ -34,7 +34,6 @@
     $('.platforms').setAttribute('aria-label', localized('Platform', 'Plataforma'));
     $('#replay').setAttribute('aria-label', localized('Replay demo', 'Repetir demo'));
     $('#replay').title = $('#replay').getAttribute('aria-label');
-    document.dispatchEvent(new Event('languagechange'));
   }
 
   const platform = all('.platforms [aria-pressed]');
