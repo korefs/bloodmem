@@ -23,6 +23,7 @@
   const labels = all('[data-pt]').map(el => [el, el.textContent]);
   const englishTitle = document.title;
   function translate() {
+    resetPrompt();
     document.documentElement.lang = pt ? 'pt-BR' : 'en';
     document.title = localized(englishTitle, 'Bloodmem — Memória que fica com você.');
     for (const [el, en] of labels) el.textContent = localized(en, el.dataset.pt);
@@ -42,12 +43,34 @@
   const linux = mac.replace('brew install sqlite utf8proc',
     'sudo apt-get update\nsudo apt-get install -y build-essential clang curl git libsqlite3-dev libutf8proc-dev');
   let ubuntu = false;
-  let copied;
-  const copyButton = $('#copy-code');
-  function copyState(done) {
-    copyButton.querySelector('use').setAttribute('href', done ? '#check' : '#copy');
-    copyButton.querySelector('span').textContent = done ? localized('Copied', 'Copiado') : localized('Copy', 'Copiar');
+  function bindCopy(button, source) {
+    const label = button.querySelector('span');
+    const english = label.textContent;
+    const icon = button.querySelector('use');
+    let timer;
+    function reset() {
+      clearTimeout(timer);
+      icon.setAttribute('href', '#copy');
+      label.textContent = localized(english, label.dataset.pt);
+    }
+    button.addEventListener('click', async () => {
+      reset();
+      try {
+        await navigator.clipboard.writeText(source.textContent);
+        icon.setAttribute('href', '#check');
+        label.textContent = localized('Copied', 'Copiado');
+      } catch {
+        const preview = source.closest('details');
+        if (preview) preview.open = true;
+        window.getSelection().selectAllChildren(source);
+        label.textContent = localized('Selected', 'Selecionado');
+      }
+      timer = setTimeout(reset, 2300);
+    });
+    return reset;
   }
+  const resetCode = bindCopy($('#copy-code'), code);
+  const resetPrompt = bindCopy($('#copy-prompt'), $('#setup-prompt'));
   function selectPlatform(useLinux) {
     ubuntu = useLinux;
     platform[0].setAttribute('aria-pressed', String(!ubuntu));
@@ -59,22 +82,9 @@
       const [el, en] = labels.find(([el]) => el.id === 'requires');
       el.textContent = localized(en, el.dataset.pt);
     }
-    clearTimeout(copied);
-    copyState(false);
+    resetCode();
   }
   platform.forEach((button, i) => button.addEventListener('click', () => selectPlatform(i === 1)));
-  copyButton.addEventListener('click', async () => {
-    clearTimeout(copied);
-    try {
-      await navigator.clipboard.writeText(code.textContent);
-      copyState(true);
-    } catch {
-      const selection = window.getSelection();
-      selection.selectAllChildren(code);
-      copyButton.querySelector('span').textContent = localized('Selected', 'Selecionado');
-    }
-    copied = setTimeout(() => copyState(false), 2300);
-  });
 
   // Both demos are local simulations. The command is only ever rendered as text.
   const modes = all('.modes button');

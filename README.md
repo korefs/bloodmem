@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://korefs.github.io/bloodmem/">Website</a> ·
+  <a href="#set-up-with-an-agent">Agent setup</a> ·
   <a href="#automatic-memory">Automatic memory</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#your-first-session">First session</a> ·
@@ -30,6 +31,22 @@ Bloodmem stores decisions, discoveries, fixes, and prompts in SQLite. When a ses
 For example, save your café menu's caching policy under `cache/menu`. When the policy changes, save the new decision with the same key. Search returns the current decision, and the version history keeps the previous one.
 
 Use Bloodmem from the terminal, connect an MCP client, or embed the [Blood package](core/) in another application. The same Blood code handles search and memory rules everywhere. Search runs alongside the database without a language model or embedding service.
+
+## Set up with an agent
+
+Copy this prompt into a coding agent with terminal access on your machine. It sets up local [automatic memory](#capture-and-recall) for your current client. The prompt is in English and asks the agent to reply in your language.
+
+```text
+Set up Bloodmem for me on this machine. Reply in my preferred language throughout, including questions and the final summary. Infer it from our conversation or my app's language, not from this English prompt. If unclear, ask me.
+
+Follow https://github.com/korefs/bloodmem#automatic-memory and the linked installation instructions. Detect my OS and current client (T3 Code, Claude Code, Codex or OpenCode). If the target is unclear or unsupported, ask before making changes.
+
+Check for an existing install first. If needed, clone https://github.com/korefs/bloodmem.git outside my project, install the required CLI dependencies, run make install and ensure bloodmem is on PATH. Skip the ax demo. Ask before privileged changes.
+
+Enable local automatic memory for this client only. Keep existing data and unrelated settings intact. Do not enable remote storage or model extraction. Run bloodmem install --ide NAME --dry-run, replacing NAME with t3code, claude-code, codex or opencode. Check for conflicts before repeating without --dry-run. Ask before replacing any existing integration.
+
+Run bloodmem status and bloodmem doctor. Report what changed, what passed and any remaining steps. Explain how to restart the client, review hook permissions, test recall across two threads in the same project and uninstall the integration.
+```
 
 ## Automatic memory
 

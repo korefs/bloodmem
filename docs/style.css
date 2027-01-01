@@ -185,6 +185,10 @@ code{font:inherit}
 .section-head>p:not(.eyebrow){margin:22px 0;color:var(--soft);font-size:18px;max-width:37ch}
 .inline{font-weight:550;font-size:15px;gap:7px}
 .inline svg{width:15px;height:15px}
+#prompt-preview{margin:16px 0 24px;font-size:14px;color:var(--soft)}
+#prompt-preview summary{cursor:pointer;width:fit-content}
+#prompt-preview summary:hover{color:white}
+#setup-prompt{margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 .platforms{justify-content:flex-start;gap:28px;font-size:14px;font-weight:550}
 .platforms button[aria-pressed]{height:100%;border-bottom:2px solid transparent}
 .platforms button:hover,.platforms button[aria-pressed=true]{color:white}
