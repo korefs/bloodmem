@@ -284,6 +284,15 @@ priv fn manage(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys
         if e.before!="" && !std.sys.Fs.exists("${e.path}.bloodmem.bak")? { std.sys.Fs.write_atomic("${e.path}.bloodmem.bak",e.before)? }
         if e.after=="" { std.sys.Fs.remove(e.path)? } else { std.sys.Fs.write_atomic(e.path,e.after)? }
     }
+    if check && env("BLOODMEM_UPDATE_CHECK")=="1" {
+        let options: Vec<str> = ["update","--check"]
+        if target.starts_with("https://") {
+            options.push("--cloud")
+            options.push("--remote")
+            options.push(target.clone())
+        }
+        let _ = updater(options) ?? 1
+    }
     if !check && !remove {
         std.sys.Stdio.write_out("Memory: $target\n")?
         if !dry { std.sys.Stdio.write_out("Restart your harness and trust the Bloodmem hooks when prompted.\n")? }

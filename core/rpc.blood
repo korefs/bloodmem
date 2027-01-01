@@ -1,5 +1,7 @@
 namespace bloodmem
 
+pub const VERSION: str = "0.2.0"
+
 // Both transports use the same dispatcher. A tool can fail after changing
 // multiple rows, so the host needs a rollback signal even for HTTP 200.
 pub struct Reply {
@@ -40,7 +42,7 @@ pub fn rpc(line: str, invoke: |str, std.json.Value| -> Result<str, Error>) -> Re
         "initialize" => {
             let requested = text(params,"protocolVersion")
             let version = if supported(requested) { requested.clone() } else { "2025-11-25" }
-            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodmem\",\"version\":\"0.1.0\"}}"
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodmem\",\"version\":\"$VERSION\",\"_meta\":{\"bloodmem/schema\":2}}}"
         }
         "ping" => "{}",
         "tools/list" => "{\"tools\":${tools()}}",

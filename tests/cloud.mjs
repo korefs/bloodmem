@@ -80,6 +80,8 @@ test("HTTP authentication, origins, protocol version and message framing", async
   const init = await rpc(server, "initialize", { protocolVersion: "2025-06-18" });
   assert.equal(init.protocolVersion, "2025-06-18");
   assert.equal(init.serverInfo.name, "bloodmem");
+  assert.equal(init.serverInfo.version, /version: "([^"]+)"/.exec(readFileSync("core/package.blood", "utf8"))[1]);
+  assert.equal(init.serverInfo._meta["bloodmem/schema"], 2);
   const notice = await post(server, { jsonrpc: "2.0", method: "notifications/initialized" });
   assert.equal(notice.status, 202);
   assert.equal(await notice.text(), "");
@@ -226,6 +228,9 @@ if (process.env.BLOODMEM_V1_WASM) {
       const data = { session_id: session.id, content: "Remember the old route" };
       const id = await tool(server, "mem_save", { ...data, title: "Café", type: "decision" });
       await tool(server, "mem_save_prompt", data);
+      const backup = await tool(server, "mem_export", {});
+      assert.equal(backup.observations[0].content, data.content);
+      assert.equal(backup.prompts[0].content, data.content);
       await server.dispose();
       server = start(token, dir);
       assert.equal((await tool(server, "mem_search", { query: "cafe" }))[0].id, id);
@@ -233,6 +238,28 @@ if (process.env.BLOODMEM_V1_WASM) {
       await tool(server, "mem_session_end", { ...session, auto_summary: true });
       const result = await tool(server, "mem_get_session", { id: session.id });
       assert.deepEqual(JSON.parse(result.summary).decisions, [data.content]);
+    } finally {
+      await server.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+if (process.env.BLOODMEM_PREVIOUS_WASM) {
+  test("compatible Worker rollback keeps data written after the upgrade", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bloodmem-rollback-"));
+    const previous = readFileSync(process.env.BLOODMEM_PREVIOUS_WASM);
+    let server = start(token, dir, previous);
+    try {
+      await tool(server, "mem_session_start", { id: "before", project: "legacy" });
+      await server.dispose();
+      server = start(token, dir);
+      const id = await tool(server, "mem_save", {
+        session_id: "before", title: "Later", content: "written after upgrade"
+      });
+      await server.dispose();
+      server = start(token, dir, previous);
+      assert.equal((await tool(server, "mem_get_observation", { id })).content, "written after upgrade");
     } finally {
       await server.dispose();
       rmSync(dir, { recursive: true, force: true });

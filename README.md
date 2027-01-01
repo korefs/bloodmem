@@ -19,6 +19,7 @@
   <a href="#set-up-with-an-agent">Agent setup</a> ·
   <a href="#automatic-memory">Automatic memory</a> ·
   <a href="#installation">Installation</a> ·
+  <a href="#updates">Updates</a> ·
   <a href="#your-first-session">First session</a> ·
   <a href="#connect-an-agent-over-mcp">MCP</a> ·
   <a href="#tools">Tools</a> ·
@@ -50,7 +51,7 @@ Run bloodmem status and bloodmem doctor. Report what changed, what passed and an
 
 ## Automatic memory
 
-After [installing the build dependencies](#installation), run `make install` from this checkout. It installs the native Blood executable in `~/.local/bin`. Add that directory to your PATH. Run the same command to update the binary.
+Use a [prebuilt release](#local-installation-and-updates) or [install the build dependencies](#installation) and run `make install` from this checkout. Both install the native executable and its update helper in `~/.local/bin` by default. Add that directory to your PATH.
 
 Choose your harness or run `bloodmem install` for a prompt.
 
@@ -161,13 +162,73 @@ codex mcp add bloodmem-cloud \
 Ask the agent to call `mem_stats`, then start a session with an explicit project. A remote Worker cannot see your Git checkout. For `mem_current_project`, an explicit `project` wins over the Worker's `BLOODMEM_PROJECT` setting (initially `default`). Search and export still cover every project when you omit the filter.
 
 > [!IMPORTANT]
-> Anyone with the token can read, change, export and delete **all** memory in that deployment. Use separate deployments for separate trust boundaries. Rotating the secret keeps the same database. Each deployment starts empty. To transfer local data use [export and import](#backup-and-restore). Local and remote databases do not sync automatically.
+> Anyone with the token can read, change, export and delete **all** memory in that deployment. Use separate deployments for separate trust boundaries. Rotating the secret and [updating the same Worker](#updating-an-existing-cloudflare-worker) keep its database. Each new Worker starts empty. To transfer local data use [export and import](#backup-and-restore). Local and remote databases do not sync automatically.
 
 The endpoint accepts a single JSON-RPC message per POST, up to 4 MiB. Use project-scoped exports for larger transfers. Cloudflare manages the SQLite file and [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api). Usage counts toward your account's [Workers](https://developers.cloudflare.com/workers/platform/pricing/) and [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) allowances.
 
 ## Automatic memory in ax
 
 With memory enabled, ax retrieves relevant context before each turn and schedules extraction through your configured model provider after the reply. Set `AX_DIR_CHECKOUT` to your ax checkout (default `../ax`) and run `make demo` to test recall across processes with a simulated provider.
+
+## Updates
+
+`bloodmem version` prints the local version offline. The MCP `initialize` response reports the version of the server you reached. A remote setup can have two versions, one for the local bridge and one for the Worker.
+
+### Local installation and updates
+
+Use Python 3.10+ with SQLite support for the updater. The native CLI and ordinary memory operations work without Python. Official binaries target Linux x86-64 (built on Ubuntu 24.04) and Apple Silicon (built on macOS 15). Keep the native SQLite and utf8proc libraries installed. On Ubuntu 24.04 install `libsqlite3-0 libutf8proc3 python3`. On macOS use `brew install sqlite utf8proc python`.
+
+For a fresh installation or an older CLI without an update command, run this once from a trusted checkout of this repository. It installs the latest stable [GitHub release](https://github.com/korefs/bloodmem/releases) in `~/.local/bin`. It can upgrade an existing binary in that location. Keep `bloodmem` and `bloodmem-update.py` together.
+
+```sh
+python3 -I scripts/update.py --check
+python3 -I scripts/update.py
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+If no stable release exists yet, use [the source build](#installation) and `make install`. For an existing source installation, [back up the database](#backup-and-restore) first. Running `git pull --ff-only` and `make install` updates from the current branch and bypasses the release updater's backups and rollback.
+
+Once installed, run these from any directory. Close clients and stop other writers before changing versions. Use the same `BLOODMEM_HOME` as your installation.
+
+```sh
+bloodmem version
+bloodmem update --check
+bloodmem update
+```
+
+- Checks compare numeric versions with the latest stable GitHub release. They never install a release. Set `BLOODMEM_UPDATE_CHECK=1` to also see update notices when running `bloodmem status` or `bloodmem doctor`. With `--remote`, the notice checks the specified server. Normal hooks and searches never check GitHub.
+- Downloads must match the size and [SHA-256 digest reported by GitHub](https://docs.github.com/en/rest/releases/assets). The updater accepts only the expected archive members. An equal or newer installed version stays in place.
+- Before a change, the updater backs up `memory.db` and local observer queues under `$BLOODMEM_HOME/backups` (default `~/.local/share/bloodmem/backups`). Pass `--db /absolute/path/to/extra.db` once for each additional database on **both** update and rollback. It cannot discover arbitrary files used with the CLI.
+- The candidate runs against a fresh database and disposable copies of the SQLite backups, including committed WAL data. A failed check stops the update. The actual [schema migration](#projects-and-sessions) runs on the next database open. Check the project key if old notes appear to be missing.
+- The updater replaces the executable and helper in place. It leaves client settings alone. For changed hooks, preview `bloodmem install --ide codex --dry-run` and repeat without `--dry-run` if correct. Substitute your client and preserve your original `--remote` argument where applicable. Restart the client and run `bloodmem doctor` against the same target.
+
+To return to the last compatible local binary, use `bloodmem update --rollback`. This backs up and checks the **current** data again, preserving newer writes. The previous executable and its checksums live beside the installation in hidden `.bloodmem-*` entries. A rollback to a pre-updater CLI may require the Python command above for the next upgrade. If the previous version cannot read the current schema, keep the newer binary or recover the pre-upgrade backup into a **separate** database with the matching binary. Backups have no automatic expiration. Protect and prune them as sensitive data.
+
+### Updating an existing Cloudflare Worker
+
+A [Deploy to Cloudflare](https://developers.cloudflare.com/workers/platform/deploy-buttons/) copy has its own Git history. An upstream push does not update that copy. Use the existing Worker for updates. Creating a second Worker starts a separate database.
+
+To check the remote version using only the existing `BLOODMEM_TOKEN`, supply its trusted HTTPS URL.
+
+```sh
+bloodmem update --cloud --check --remote https://bloodmem.YOUR-SUBDOMAIN.workers.dev/mcp
+```
+
+For deployment, run the updater from a trusted administrator machine. Supply `CLOUDFLARE_ACCOUNT_ID`, a scoped `CLOUDFLARE_API_TOKEN` with Workers Scripts Write and access to read the account subdomain and Worker versions, and the existing `BLOODMEM_TOKEN` through the environment. Keep the Cloudflare management token out of MCP client settings. Set `BLOODMEM_WORKER` to the exact script name if it differs from `bloodmem`.
+
+```sh
+export BLOODMEM_WORKER=bloodmem
+bloodmem update --cloud --check
+bloodmem update --cloud
+```
+
+The same commands work with `python3 -I scripts/update.py` in place of `bloodmem update` for Cloudflare-only installations. No local compiler, Wrangler installation or clone of the deployment repository is required when using the installed CLI.
+
+The updater targets a standard Bloodmem Worker with an enabled `workers.dev` URL and one active version serving 100% of traffic. It saves a private `mem_export` JSON file and the active version ID under the local backup directory before switching code. This is a [logical export](#backup-and-restore). For full database recovery, use [Cloudflare point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api). A failed export or a response over 64 MiB stops the update.
+
+The updater uploads a [Worker version](https://developers.cloudflare.com/api/workers/versions/methods/create/) using the existing bindings, checks them and the active deployment again, then switches traffic and verifies the MCP version and storage. It never creates or deletes a Worker or Durable Object. This replaces the deployed code with the official build. Keep custom Workers on their own deployment path. Sync any connected Git repository separately before its next automatic deployment.
+
+Use `bloodmem update --cloud --rollback` on the same administrator machine with the same `BLOODMEM_HOME`. This reactivates the saved version only when the current Worker responds, the recorded deployment still matches and the schema and bindings are compatible. It keeps the live database. Cloudflare can reject a [rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) if resources or secrets have changed. If deployment verification fails, inspect the active version in the Cloudflare dashboard and the printed recovery record before retrying. Update any local bridges separately.
 
 ## Installation
 
@@ -424,6 +485,12 @@ Bloodmem writes format `0.2.0`. It also reads `0.1.0` and unversioned documents.
 ## Development
 
 The [core package](core/) implements storage, migrations, search, and memory rules in Blood. Local storage calls open a SQLite connection, run a transaction and close the connection. The [stdio server](cli/mcp.blood) and [HTTP server](cloud/http.blood) share the [JSON-RPC dispatcher](core/rpc.blood).
+
+### Publishing releases
+
+Run `make package` on each supported native platform. For the Worker, run `npm ci`, `make cloud-test` and `make package-cloud`. The archives appear in `bin/`. To rehearse a local upgrade, run `python3 tests/updates.py` after building. Set `BLOODMEM_OLD_BIN` to a previous compatible executable and `BLOODMEM_V1_BIN` to a schema 1 executable to exercise both rollback paths. For `make cloud-test`, the equivalent optional fixtures are `BLOODMEM_PREVIOUS_WASM` and `BLOODMEM_V1_WASM`. Use absolute paths to trusted builds.
+
+Keep the version in `core/package.blood`, `core/rpc.blood` and the website in sync. When changing the database schema, also update the schema reported by MCP. A pushed `vX.Y.Z` tag triggers the [release workflow](.github/workflows/release.yml). It checks the tag against the executable, runs tests, and publishes Linux x86-64, macOS arm64 and Cloudflare archives with `SHA256SUMS` to GitHub Releases. Ordinary pushes to the default branch do not publish a release or update anyone's installation.
 
 ### Cloudflare development
 
