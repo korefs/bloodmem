@@ -157,7 +157,7 @@ bloodmem version`;
   function scheduleVideo() {
     clearTimeout(videoTimer);
     if (inView && !document.hidden && !reduced.matches && !navigator.connection?.saveData) {
-      videoTimer = setTimeout(() => playVideo(false), 5000);
+      videoTimer = setTimeout(() => playVideo(false), 3000);
     }
   }
   const videoObserver = new IntersectionObserver(([entry]) => {
