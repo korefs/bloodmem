@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://korefs.github.io/bloodmem/">Website</a> ·
+  <a href="#local-search-benchmark">Benchmark</a> ·
   <a href="#set-up-with-an-agent">Agent setup</a> ·
   <a href="#automatic-memory">Automatic memory</a> ·
   <a href="#installation">Installation</a> ·
@@ -32,6 +33,18 @@ Bloodmem stores decisions, discoveries, fixes, and prompts in SQLite. When a ses
 For example, save your café menu's caching policy under `cache/menu`. When the policy changes, save the new decision with the same key. Search returns the current decision, and the version history keeps the previous one.
 
 Use Bloodmem from the terminal, connect an MCP client, or embed the [Blood package](core/) in another application. The same Blood code handles search and memory rules everywhere. Search runs alongside the database without a language model or embedding service.
+
+## Local search benchmark
+
+Bloodmem searched 42 notes in **8.33 ms** at the median and **13.60 ms** at the 95th percentile. It used the least memory in this run (**3.5 MiB** of proportional RAM). Etch without its model had the lowest median at 7.80 ms.
+
+![Local MCP search results for Bloodmem, Etch with and without its model, Engram, MCP memory server, Claude-Mem and Basic Memory, sorted by median latency.](assets/mcp-search.png)
+
+Bloodmem, Etch with its model and Engram returned all expected keywords in the top five results for **32 of 36 questions**. Claude-Mem led with 33. Two questions require terms missing from the notes.
+
+We ran 216 searches per configuration on the same AMD EPYC VM using [Etch’s public dataset and adapters](https://github.com/francogalfre/etch/tree/15f1faf12dd180dd3bb939e6c529f0249e4658f6/benchmark). Timings cover warm local MCP searches, including any extra calls to retrieve results. Startup, hooks and Cloudflare are outside this test.
+
+[Results table, versions and reproduction steps](benchmark/README.md) · [Raw measurements](benchmark/results.json)
 
 ## Set up with an agent
 
