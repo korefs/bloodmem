@@ -1,8 +1,5 @@
 namespace bloodmem
 
-@derive(Show)
-pub struct Error { message: str }
-
 // LP64 on Linux x86-64 and macOS arm64. The handles never escape this package. SQLite copies each
 // binding (SQLITE_TRANSIENT) before the Blood buffer leaves scope.
 pub extern service Native {
@@ -67,9 +64,12 @@ priv fn read_rows(db: u64, stmt: u64, args: [str]) -> Vec<str> needs { Native } 
     result
 }
 
-priv fn one(db: u64, sql: str, args: [str]) -> str needs { Native } fails { Error } {
-    let r = rows(db,sql,args)?
-    if r.len() == 0 { "" } else { r[0].clone() }
+priv fn nfc(s: str) -> str needs { Native } fails { Error } {
+    if Native.nfc(cstring(s)?) is .Some(p) {
+        defer Native.release(p)
+        return p.to_str() ?? fail Error { message: "invalid UTF-8" }
+    }
+    fail Error { message: "NFC normalization failed" }
 }
 
 pub fn call(path: str, tool: str, args: std.json.Value) -> str needs { Native } fails { Error } {

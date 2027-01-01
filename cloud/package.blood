@@ -1,0 +1,8 @@
+Package {
+    name: "bloodmem"
+    toolchain: "0.0.30"
+    ffi: Ffi {
+        symbols: ["bm_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

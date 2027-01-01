@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bloodmem",
+  "main": "cloud/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "secrets": { "required": ["BLOODMEM_TOKEN"] },
+  "vars": { "BLOODMEM_PROJECT": "default" },
+  "durable_objects": {
+    "bindings": [{ "name": "MEMORY", "class_name": "Memory" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Memory"] }]
+}

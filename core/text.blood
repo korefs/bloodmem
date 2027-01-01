@@ -1,13 +1,5 @@
 namespace bloodmem
 
-priv fn nfc(s: str) -> str needs { Native } fails { Error } {
-    if Native.nfc(cstring(s)?) is .Some(p) {
-        defer Native.release(p)
-        return p.to_str() ?? fail Error { message: "invalid UTF-8" }
-    }
-    fail Error { message: "NFC normalization failed" }
-}
-
 pub fn canonical(name: str) -> str needs { Native } fails { Error } {
     let v = nfc(std.text.lower(nfc(name)?).trim())?
     loop {

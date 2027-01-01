@@ -22,6 +22,14 @@ probe:
 
 verify: test consistency probe
 
+.PHONY: cloud cloud-test
+cloud:
+	./scripts/build-cloud
+
+cloud-test: cloud
+	npm test
+	npm run check
+
 .PHONY: ax demo
 ax:
 	./integrations/ax.sh

@@ -5,8 +5,13 @@
 <h1 align="center">Bloodmem</h1>
 
 <p align="center">
-  <strong>Bloodmem (Bloodmemory) provides persistent local memory for AI agents and developer tools.</strong><br>
-  Blood · SQLite FTS5 · CLI · MCP over stdio
+  <strong>Persistent memory for AI agents, on your machine or in your Cloudflare account.</strong><br>
+  Blood · SQLite FTS5 · CLI · MCP over stdio and Streamable HTTP
+</p>
+
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/korefs/bloodmem"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a><br>
+  <a href="#deploy-to-cloudflare">Generate a token and connect your agent</a>
 </p>
 
 <p align="center">
@@ -19,11 +24,34 @@
   <a href="#development">Development</a>
 </p>
 
-Bloodmem stores decisions, discoveries, fixes, and prompts in a SQLite file you choose. When a session ends, another agent can pick up where you left off, read the session summary, and see how a decision evolved.
+Bloodmem stores decisions, discoveries, fixes, and prompts in SQLite. When a session ends, another agent can pick up where you left off, read the session summary, and see how a decision evolved.
 
 For example, save your café menu's caching policy under `cache/menu`. When the policy changes, save the new decision with the same key. Search returns the current decision, and the version history keeps the previous one.
 
-Use Bloodmem from the terminal, connect an MCP client, or embed the [Blood package](core/) in another application. All three use the same storage engine. Search runs locally without an API key, language model, or embedding service.
+Use Bloodmem from the terminal, connect an MCP client, or embed the [Blood package](core/) in another application. The same Blood code handles search and memory rules everywhere. Search runs alongside the database without a language model or embedding service.
+
+## Deploy to Cloudflare
+
+Use one remote memory from several machines. The [deploy button](https://deploy.workers.cloudflare.com/?url=https://github.com/korefs/bloodmem) creates a copy of this repo under your Git account and deploys a Worker with a SQLite-backed Durable Object in your Cloudflare account. The compiled Blood module ships with the repo. You can skip the local installation below.
+
+1. Run `openssl rand -hex 32` locally. Keep the 64-character value in your secret manager.
+2. Click **Deploy to Cloudflare** above. Set the **secret** `BLOODMEM_TOKEN` to that value, without a `Bearer` prefix. If the setup page skips the prompt, add it under the Worker's **Settings → Variables and Secrets** and deploy the change. The endpoint stays closed until a valid secret is configured.
+3. Append `/mcp` to the deployed HTTPS URL. In your MCP client choose **Streamable HTTP** and send `Authorization: Bearer <your token>` on every request. Keep the token out of URLs and Git.
+
+For example, make `BLOODMEM_TOKEN` available in the environment where you run Codex, then register the server with your actual Worker URL.
+
+```sh
+codex mcp add bloodmem-cloud \
+  --url https://bloodmem.YOUR-SUBDOMAIN.workers.dev/mcp \
+  --bearer-token-env-var BLOODMEM_TOKEN
+```
+
+Ask the agent to call `mem_stats`, then start a session with an explicit project. A remote Worker cannot see your Git checkout. For `mem_current_project`, an explicit `project` wins over the Worker's `BLOODMEM_PROJECT` setting (initially `default`). Search and export still cover every project when you omit the filter.
+
+> [!IMPORTANT]
+> Anyone with the token can read, change, export and delete **all** memory in that deployment. Use separate deployments for separate trust boundaries. Rotating the secret keeps the same database. Each deployment starts empty. To transfer local data use [export and import](#backup-and-restore). Local and remote databases do not sync automatically.
+
+The endpoint accepts a single JSON-RPC message per POST, up to 4 MiB. Use project-scoped exports for larger transfers. Cloudflare manages the SQLite file and [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api). Usage counts toward your account's [Workers](https://developers.cloudflare.com/workers/platform/pricing/) and [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) allowances.
 
 ## Automatic memory in ax
 
@@ -136,6 +164,8 @@ The CLI accepts `bloodmem DATABASE TOOL [JSON|-]`. Use a persistent path. Bloodm
 
 ## Connect an agent over MCP
 
+For a remote URL, follow [Deploy to Cloudflare](#deploy-to-cloudflare). The steps below use local stdio.
+
 The client starts Bloodmem as a subprocess and communicates over stdin and stdout. If your client uses `mcpServers`, adjust both absolute paths below. The database directory must already exist. To share data with the CLI, point both clients at the same file.
 
 ```json
@@ -229,7 +259,7 @@ All 28 tools below are available through both the CLI and MCP. See `tools/list` 
 
 ## Privacy and deletion
 
-Bloodmem stores text on disk without built-in encryption. The CLI uses `umask 0077` for new files. A connected MCP client can read, modify, and export the database. Connect only trusted clients.
+Local Bloodmem stores text on disk without built-in encryption. The CLI uses `umask 0077` for new files. A connected MCP client can read, modify, and export the database. Connect only trusted clients.
 
 - When saving observations and prompts, Bloodmem replaces complete `<private>…</private>` blocks with `[REDACTED]`. An unclosed tag may leave its contents visible. Remove secrets before submitting data, including summaries, metadata, and backups.
 - `mem_save` and `mem_save_prompt` limit the body to 50,000 bytes. They truncate at a UTF-8 character boundary and mark the truncation.
@@ -257,7 +287,23 @@ Bloodmem writes format `0.2.0`. It also reads `0.1.0` and unversioned documents.
 
 ## Development
 
-The [core package](core/) implements storage, migrations, search, and memory rules in Blood. The [CLI](cli/main.blood) and [MCP server](cli/mcp.blood) share that package. Each storage call opens a SQLite connection, runs a transaction, and closes the connection. Bloodmem uses direct FFI bindings for SQLite and Unicode normalization.
+The [core package](core/) implements storage, migrations, search, and memory rules in Blood. Local storage calls open a SQLite connection, run a transaction and close the connection. The [stdio server](cli/mcp.blood) and [HTTP server](cloud/http.blood) share the [JSON-RPC dispatcher](core/rpc.blood).
+
+### Cloudflare development
+
+The [build script](scripts/build-cloud) compiles the shared Blood sources with the [Durable Object adapter](cloud/storage.blood) in place of native SQLite FFI. The [Workers bridge](cloud/worker.mjs) maps the WebAssembly imports to HTTP, SQLite, synchronous transactions, Unicode normalization and constant-time comparison. The [Wrangler configuration](wrangler.jsonc) provisions the database.
+
+With Node.js 24 and npm, test the bundled module and check the deployment locally.
+
+```sh
+npm ci
+npm test
+npm run check
+```
+
+For manual testing, copy `.dev.vars.example` to `.dev.vars`, set a fresh local token and run `npm run dev`. Connect to `http://127.0.0.1:8787/mcp`. Local development uses its own database.
+
+After changing shared or cloud Blood sources, run `make cloud-test` and include the rebuilt `cloud/bloodmem.wasm` with the source changes. Rebuilding requires Blood 0.0.30, Clang with wasm32 support and `wasm-ld`. Set `BLOOD_CC` and `BLOOD_WASM_LD` if the tools are outside your PATH. On macOS, install `llvm` and `lld` with Homebrew.
 
 ### Embed Bloodmem in another Blood program
 
@@ -288,10 +334,12 @@ make test
 | `make test` | Builds and checks the code, runs the Blood and integration tests, and verifies runtime dependencies. |
 | `make consistency` | Compares CLI and MCP responses and database contents. |
 | `make verify` | Runs the test suite, consistency checks, and SQLite probe. |
+| `make cloud` | Rebuilds the Worker module from Blood. |
+| `make cloud-test` | Rebuilds the module, tests all MCP tools in workerd and runs a Wrangler deployment dry run. |
 | `make probe` | Checks migration and FTS5 query support in `sql.sqlite` and `bsqlite`. |
 
 The tests use temporary databases. The [MCP tool audit](AUDITORIA.md) (in Portuguese) lists the tests and limitations for each tool.
 
 ### Current scope
 
-Bloodmem provides a CLI, a local MCP server, and a library. It does not include an HTTP server, dashboard, cloud sync, vector search, or editor-specific plugins.
+Bloodmem provides a CLI, a Blood library, local MCP over stdio and remote MCP on Cloudflare. It does not include a dashboard, automatic database sync, vector search, or editor-specific plugins.

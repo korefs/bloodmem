@@ -1,0 +1,62 @@
+namespace bloodmem
+
+// Both transports use the same dispatcher. A tool can fail after changing
+// multiple rows, so the host needs a rollback signal even for HTTP 200.
+pub struct Reply {
+    body: str
+    status: i32 = 200
+    rollback: bool = false
+}
+
+priv fn rpc_error(id: str, code: i64, message: str, status: i32 = 200) -> Reply {
+    Reply { status, body: "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}" }
+}
+
+priv fn supported(version: str) -> bool {
+    match version {
+        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => true,
+        _ => false,
+    }
+}
+
+pub fn rpc(line: str, invoke: |str, std.json.Value| -> Result<str, Error>) -> Reply {
+    let r = std.json.Value.parse(line) ?? return rpc_error("null",-32700,"Parse error",400)
+    let method = text(r,"method")
+    let key = field(r,"id")
+    if text(r,"jsonrpc")!="2.0" || !(key.is_null() || key.is_number() || key.is_str()) {
+        return rpc_error("null",-32600,"Invalid Request",400)
+    }
+    if method=="" {
+        if !key.is_null() && (r.get_view("result") is .Some(_) || r.get_view("error") is .Some(_)) {
+            return Reply { status: 202, body: "" }
+        }
+        return rpc_error("null",-32600,"Invalid Request",400)
+    }
+    if key.is_null() { return Reply { status: 202, body: "" } }
+    let id = key.encode()
+    let params = field(r,"params")
+    let rollback = false
+    let result = match method {
+        "initialize" => {
+            let requested = text(params,"protocolVersion")
+            let version = if supported(requested) { requested.clone() } else { "2025-11-25" }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodmem\",\"version\":\"0.1.0\"}}"
+        }
+        "ping" => "{}",
+        "tools/list" => "{\"tools\":${tools()}}",
+        "tools/call" => {
+            let name = text(params,"name")
+            if name=="" || name=="migrate" { return rpc_error(id,-32602,"Invalid tool") }
+            let a = params.get("arguments") ?? (std.json.Value.parse("{}") ?? std.json.Value.Null)
+            match invoke(name,a) {
+                .Ok(out) => "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(out)}}],\"isError\":false}",
+                .Err(err) => {
+                    rollback = true
+                    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(err.message)}}],\"isError\":true}"
+                }
+            }
+        }
+        _ => return rpc_error(id,-32601,"Method not found"),
+    }
+    Reply { rollback, body: "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+}

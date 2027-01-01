@@ -1,3 +1,9 @@
 .blood/
 /bin/
 __pycache__/
+node_modules/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+.env
+.env.*

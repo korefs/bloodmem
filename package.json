@@ -1,0 +1,14 @@
+{
+  "name": "bloodmem",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "deploy": "wrangler deploy",
+    "test": "node --test tests/cloud.mjs",
+    "check": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0"
+  }
+}

@@ -1,5 +1,13 @@
 namespace bloodmem
 
+@derive(Show)
+pub struct Error { message: str }
+
+priv fn one(db: u64, sql: str, args: [str]) -> str needs { Native } fails { Error } {
+    let r = rows(db,sql,args)?
+    if r.len() == 0 { "" } else { r[0].clone() }
+}
+
 pub fn field(a: std.json.Value, key: str) -> std.json.Value {
     a.get(key) ?? std.json.Value.Null
 }

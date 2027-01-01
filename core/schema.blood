@@ -258,7 +258,7 @@ priv fn migrate(db: u64, legacy: bool) needs { Native } fails { Error } {
             let id = (item.at(0) ?? std.json.Value.Null).as_str()
             let owner = (item.at(1) ?? std.json.Value.Null).as_str()
             if id is .Some(name) && owner is .Some(project) && name.starts_with("manual-save-")
-                && canonical(name[12..])? == canonical(project)? {
+                && canonical(name[12..].clone())? == canonical(project)? {
                 let _ = one(db,"UPDATE sessions SET ownership_mode='project_owned' WHERE id=?",[name.clone()])?
             }
         }

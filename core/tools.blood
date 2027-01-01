@@ -1,12 +1,12 @@
 namespace bloodmem
 
-// One catalog drives MCP discovery and argument validation at both entry points.
+// One catalog drives MCP discovery and argument validation on all hosts.
 priv struct Tool { name: str, description: str, required: str, optional: str = "" }
 
 priv fn catalog() -> Vec<Tool> {
     let list = Vec<Tool>.new()
     list.push(Tool {name:"mem_provenance",description:"Read local capture evidence by kind (session, observation, prompt) and string id.",required:"entity_kind entity_id"})
-    list.push(Tool {name:"mem_current_project",description:"Identify the project for this working directory.",required:"",optional:"project"})
+    list.push(Tool {name:"mem_current_project",description:"Resolve an explicit project name or use the host default.",required:"",optional:"project"})
     list.push(Tool {name:"mem_session_start",description:"Register a session for an explicit project. Default ownership is project_owned.",required:"id project",optional:"directory ownership_mode project_provenance"})
     list.push(Tool {name:"mem_get_session",description:"Read a session by its string id.",required:"id"})
     list.push(Tool {name:"mem_session_end",description:"Close a session.",required:"id",optional:"summary"})
@@ -31,8 +31,8 @@ priv fn catalog() -> Vec<Tool> {
     list.push(Tool {name:"mem_prompt_source",description:"Preview an exact live or deleted prompt source.",required:"sync_id"})
     list.push(Tool {name:"mem_timeline",description:"Read neighboring observations from the same session.",required:"observation_id",optional:"project before after"})
     list.push(Tool {name:"mem_stats",description:"Count sessions, live observations and prompts.",required:"",optional:"project"})
-    list.push(Tool {name:"mem_export",description:"Export a local backup, including soft deleted records.",required:"",optional:"project"})
-    list.push(Tool {name:"mem_import",description:"Merge a Bloodmem local backup atomically.",required:"data"})
+    list.push(Tool {name:"mem_export",description:"Export a JSON backup, including soft deleted records.",required:"",optional:"project"})
+    list.push(Tool {name:"mem_import",description:"Merge a Bloodmem JSON backup atomically.",required:"data"})
     list
 }
 

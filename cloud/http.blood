@@ -1,0 +1,66 @@
+namespace bloodmem
+
+// Stateless Streamable HTTP. One JSON-RPC message per request, JSON replies
+// only. Authentication runs at the edge before routing to the Durable Object.
+@export("bm_limit")
+pub fn body_limit() -> u32 { 4194304 }
+
+priv fn reject(status: i32, message: str, headers: str = "{}") needs { Native } {
+    Native.send(status,"{\"error\":${std.json.encode(message)}}",headers)
+}
+
+priv fn valid_secret(secret: [u8]) -> bool {
+    if secret.len()!=64 { return false }
+    for c in secret {
+        if !(c>=48 && c<=57 || c>=97 && c<=102 || c>=65 && c<=70) { return false }
+    }
+    true
+}
+
+@export("bm_gate")
+pub fn gate(metadata: [u8], secret: [u8]) -> bool needs { Native } {
+    let raw = std.bytes.to_str(metadata) ?? return false
+    let req = std.json.Value.parse(raw) ?? return false
+    if !field(req,"origin").is_null() && text(req,"origin")!=text(req,"server") {
+        reject(403,"Forbidden origin")
+        return false
+    }
+    if text(req,"path")!="/mcp" {
+        reject(404,"Not found")
+        return false
+    }
+    if !valid_secret(secret) {
+        reject(503,"Configure BLOODMEM_TOKEN with 32 random bytes in hex")
+        return false
+    }
+    let auth = text(req,"authorization")
+    let prefix = "Bearer "
+    if auth.len()!=prefix.len()+secret.len() || !std.bytes.eq_ignore_ascii_case(auth,0,prefix.len(),prefix)
+        || !Native.equal(auth[prefix.len()..],secret) {
+        reject(401,"Bearer token required",r#"{"WWW-Authenticate":"Bearer realm=\"bloodmem\""}"#)
+        return false
+    }
+    if text(req,"method")!="POST" {
+        reject(405,"POST required",r#"{"Allow":"POST"}"#)
+        return false
+    }
+    let version = text(req,"version")
+    if !field(req,"version").is_null() && !supported(version) {
+        reject(400,"Unsupported MCP protocol version")
+        return false
+    }
+    if std.text.lower(text(req,"type").split(";")[0].trim())!="application/json" {
+        reject(415,"Expected application/json")
+        return false
+    }
+    true
+}
+
+@export("bm_post")
+pub fn post(body: [u8], project: [u8]) -> bool needs { Native } {
+    let line = std.bytes.to_str(body) ?? ""
+    let fallback = std.bytes.to_str(project) ?? ""
+    let reply = rpc(line) { name, args => try invoke(name,args,fallback) }
+    Native.send(reply.status,reply.body,"{}")
+    !reply.rollback
+}

@@ -1,0 +1,82 @@
+namespace bloodmem
+
+// One synchronous cursor and one UTF-8 buffer per invocation. The host never
+// retains a view of WASM memory across allocations. SQL stays in Blood.
+pub extern service Native {
+    fn bind(value: [u8]) = "bm_bind"
+    fn step(sql: [u8]) -> i32 = "bm_step"
+    fn normalize(value: [u8]) -> i32 = "bm_normalize"
+    fn read(mut bytes: [u8]) = "bm_read"
+    fn equal(a: [u8], b: [u8]) -> bool = "bm_equal"
+    fn send(status: i32, body: [u8], headers: [u8]) = "bm_send"
+}
+
+priv fn receive(size: i32) -> str needs { Native } fails { Error } {
+    let bytes = std.bytes.Bytes.zeroed(size.to_u64())
+    Native.read(mut bytes.slice_mut(0,size.to_u64()))
+    bytes.into_str() ?? fail Error { message: "invalid UTF-8" }
+}
+
+priv fn nfc(s: str) -> str needs { Native } fails { Error } {
+    if std.bytes.find_byte_opt(s,0) is .Some(_) { fail Error { message: "NUL in text" } }
+    receive(Native.normalize(s))?
+}
+
+// The Durable Object owns the connection. The handle is only used by the
+// native adapter. Every core query projects one scalar or JSON string per row.
+priv fn rows(_db: u64, sql: str, args: [str]) -> Vec<str> needs { Native } fails { Error } {
+    for arg in args {
+        if std.bytes.find_byte_opt(arg,0) is .Some(_) { fail Error { message: "NUL in text" } }
+        Native.bind(arg)
+    }
+    // A nonempty statement starts a cursor. Subsequent steps advance it.
+    if sql=="" { fail Error { message: "empty SQL statement" } }
+    let size = Native.step(sql)
+    let result = Vec<str>.new()
+    loop {
+        if size == -1 { break }
+        if size == -2 { fail Error { message: "constraint failed: FOREIGN KEY constraint failed (787)" } }
+        if size < 0 { fail Error { message: "SQLite query failed" } }
+        result.push(receive(size)?)
+        size = Native.step("")
+    }
+    result
+}
+
+priv fn script(db: u64, sql: str) needs { Native } fails { Error } {
+    let _ = rows(db,sql,[])?
+}
+
+// Cloudflare manages the SQLite file and PRAGMAs. Version this schema inside
+// the database, in the same transaction as the tables, indexes and triggers.
+priv fn initialize() needs { Native } fails { Error } {
+    script(0,"CREATE TABLE IF NOT EXISTS bloodmem_schema(version INTEGER PRIMARY KEY)")?
+    let version = one(0,"SELECT version FROM bloodmem_schema",[])?
+    if version == "" {
+        script(0,SCHEMA)?
+        install_fts(0)?
+        script(0,"INSERT INTO bloodmem_schema VALUES(1)")?
+    } else if version != "1" {
+        fail Error { message: "unsupported database version" }
+    } else if !fts_current(0)? {
+        script(0,DROP_FTS)?
+        install_fts(0)?
+    }
+}
+
+@export("bm_initialize")
+pub fn initialize_storage() -> bool needs { Native } {
+    initialize() ?? return false
+    true
+}
+
+priv fn invoke(name: str, args: std.json.Value, default_project: str) -> str needs { Native } fails { Error } {
+    validate(name,args)?
+    if name=="mem_current_project" {
+        let explicit = text(args,"project")
+        if explicit.trim()!="" { return identity(explicit,"explicit_override")? }
+        if default_project.trim()=="" { fail Error { message: "remote client must specify project" } }
+        return identity(default_project,"process_override")?
+    }
+    dispatch(0,name,args)?
+}

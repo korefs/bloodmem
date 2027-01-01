@@ -1,0 +1,37 @@
+#!/bin/sh
+# Assemble a standalone package with the Workers host in place of native FFI.
+# Leave the CLI workspace and the on-disk database adapter untouched.
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+if [ -z "${BLOOD_HOME:-}" ] && [ -x "$root/../.blood/toolchains/v0.0.30/blood" ]; then
+    export BLOOD_HOME="$root/../.blood"
+fi
+if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null; then
+    export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+fi
+# Rust also ships a wasm-ld wrapper on some hosts.
+if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null && command -v rustc >/dev/null; then
+    linker="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/gcc-ld/wasm-ld"
+    if [ -x "$linker" ]; then export BLOOD_WASM_LD="$linker"; fi
+fi
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+for src in "$root"/core/*.blood; do
+    case "$src" in
+        */package.blood|*/sqlite.blood|*/jobs.blood|*_tests.blood) continue ;;
+    esac
+    cp "$src" "$stage/"
+done
+cp "$root"/cloud/*.blood "$stage/"
+cd "$stage"
+export BLOOD_TOOLCHAIN=0.0.30
+compiler="${BLOOD_HOME:-$HOME/.blood}/toolchains/v0.0.30/blood"
+if [ -x "$compiler" ]; then
+    export BLOOD_TOOLCHAIN=local
+else
+    compiler=blood
+fi
+"$compiler" check
+"$compiler" lint
+"$compiler" build bloodmem --target wasm32-unknown-unknown --emit cdylib --opt z -o bloodmem.wasm
+install -m 644 bloodmem.wasm "$root/cloud/bloodmem.wasm"
