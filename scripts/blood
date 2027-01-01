@@ -1,0 +1,32 @@
+#!/bin/sh
+# Use the release matching each workspace, even with a non-default BLOOD_HOME.
+set -eu
+version=$1
+shift
+case "$version" in
+    0.0.30|0.0.23) ;;
+    *) echo "Unsupported Blood version: $version" >&2; exit 2 ;;
+esac
+if [ "$(uname -s)" = Darwin ]; then
+    if [ "$(uname -m)" != arm64 ]; then
+        echo 'Use a native Apple Silicon terminal (arm64).' >&2
+        exit 1
+    fi
+    sqlite=$(brew --prefix sqlite)
+    utf8proc=$(brew --prefix utf8proc)
+    for lib in "$sqlite/lib/libsqlite3.dylib" "$utf8proc/lib/libutf8proc.dylib"; do
+        if [ ! -f "$lib" ]; then
+            echo 'Install native libraries with brew install sqlite utf8proc' >&2
+            exit 1
+        fi
+    done
+    # The SDK's libsqlite3 may have different FTS5 tokenizer options.
+    export LIBRARY_PATH="$sqlite/lib:$utf8proc/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+fi
+compiler="${BLOOD_HOME:-$HOME/.blood}/toolchains/v$version/blood"
+if [ -x "$compiler" ]; then
+    export BLOOD_TOOLCHAIN=local
+    exec "$compiler" "$@"
+fi
+export BLOOD_TOOLCHAIN="$version"
+exec blood "$@"

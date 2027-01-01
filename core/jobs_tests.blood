@@ -1,0 +1,36 @@
+namespace bloodmem
+
+test "leased learning survives reopen, rejects stale completion, rolls back and publishes only once" {
+    provide { Native, std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("queue.db")?
+        let event = parse(r#"{"project":"alpha","scope":"project","session_id":"sess","event":"sess/ab","payload":{"user":"footer blue"}} "#)?
+        assert work(path,.Capture,event)? == "pending"
+        assert work(path,.Capture,event)? == "pending"
+        assert work(path,.Receipt,event)? == "pending"
+        let other = parse(r#"{"project":"alpha","scope":"project","session_id":"other","event":"sess/ab"}"#)?
+        assert work(path,.Receipt,other)? == ""
+        let job = parse(work(path,.Claim,event)?)?
+        assert work(path,.Claim,event)? == ""
+        let wrong: Option<str> = try { work(path,.Complete,event)? }
+        assert wrong.is_none()
+        let bad: Option<str> = try { work(path,.Complete,job)? }
+        assert bad.is_none()
+        assert field(parse(call(path,"mem_stats",parse("{}")?)?)?,"total_sessions").encode()=="0"
+        assert work(path,.Retry,job)? == "retry"
+        let next = parse(work(path,.Claim,event)?)?
+        assert text(next,"lease")!=text(job,"lease")
+        let stale: Option<str> = try { work(path,.Skip,job)? }
+        assert stale.is_none()
+        let arg = parse("{\"lease\":${field(next,"lease").encode()},\"event\":\"sess/ab\",\"title\":\"footer\",\"content\":\"footer blue\",\"topic_key\":\"pi/footer\"}")?
+        assert work(path,.Complete,arg)? == "saved"
+        assert work(path,.Receipt,event)? == "saved"
+        let twice: Option<str> = try { work(path,.Complete,arg)? }
+        assert twice.is_none()
+        assert work(path,.Capture,event)? == "saved"
+        assert work(path,.Claim,event)? == ""
+        assert field(parse(work(path,.Status,event)?)?,"captured").encode()=="1"
+        assert field(parse(call(path,"mem_get_observation",parse("{\"id\":1}")?)?)?,"revision_count").encode()=="1"
+    }
+}

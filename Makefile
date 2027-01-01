@@ -1,0 +1,29 @@
+export PATH := $(HOME)/.blood/bin:$(PATH)
+
+BLOOD := ./scripts/blood 0.0.30
+
+.PHONY: build test consistency probe verify
+build:
+	mkdir -p bin
+	$(BLOOD) build cli.main -o bin/bloodmem
+
+test: build
+	$(BLOOD) check
+	$(BLOOD) lint
+	$(BLOOD) test
+	python3 tests/integration.py
+	./tests/runtime.sh
+
+consistency: build
+	python3 tests/consistency.py
+
+probe:
+	cd tests/probe && ../../scripts/blood 0.0.30 run
+
+verify: test consistency probe
+
+.PHONY: ax demo
+ax:
+	./integrations/ax.sh
+demo:
+	./integrations/ax.sh demo

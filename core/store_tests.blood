@@ -1,0 +1,47 @@
+namespace bloodmem
+
+test "topic upsert captures previous state, metadata edits do not" {
+    provide { Native, std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("memory.db")?
+        let _ = call(path,"mem_session_start",parse(r#"{"id":"s1","project":"bloodmem","directory":"/tmp/bloodmem"}"#)?)?
+        let first = r#"{"session_id":"s1","type":"architecture","title":"Auth architecture","content":"Use middleware for JWT validation.","project":"bloodmem","scope":"project","topic_key":"architecture/auth-model"}"#
+        let next = first.replace("Use middleware for JWT validation.","Move auth to gateway + middleware chain.")
+        assert call(path,"mem_save",parse(first)?)? == "1"
+        assert call(path,"mem_save",parse(next)?)? == "1"
+        let id = parse(r#"{"id":1}"#)?
+        let obs = parse(call(path,"mem_get_observation",id)?)?
+        assert field(obs,"revision_count").encode()=="2"
+        let _ = call(path,"mem_update",parse(r#"{"id":1,"expected_project":"bloodmem","scope":"personal"}"#)?)?
+        let history = parse(call(path,"mem_versions",id)?)?
+        assert history.len()==1
+        assert text(history.at(0)?,"content")=="Use middleware for JWT validation."
+        let _ = call(path,"mem_delete",parse(r#"{"id":1,"expected_project":"bloodmem"}"#)?)?
+        assert parse(call(path,"mem_versions",id)?)? == history
+        let _ = call(path,"mem_delete",parse(r#"{"id":1,"expected_project":"bloodmem","hard_delete":true}"#)?)?
+        assert call(path,"mem_versions",id)?=="null"
+    }
+}
+
+test "trigram FTS folds diacritics on both external content indexes" {
+    provide { Native, std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = t.join("accent.db")?
+        let _ = call(path,"mem_session_start",parse(r#"{"id":"accent","project":"alpha"}"#)?)?
+        let _ = call(path,"mem_save",parse(r#"{"session_id":"accent","title":"note","content":"resumen del vídeo configuración café"}"#)?)?
+        let _ = call(path,"mem_save_prompt",parse(r#"{"session_id":"accent","content":"resumen del vídeo configuración café"}"#)?)?
+        for q in ["video","vídeo","configuracion","configuración","cafe","café","figuraci"] {
+            let args = parse("{\"query\":\"$q\",\"project\":\"alpha\"}")?
+            for op in ["mem_search","mem_search_prompts"] {
+                assert parse(call(path,op,args)?)?.len()==1
+            }
+        }
+    }
+}
+
+test "private_tags: loose opening and unrelated public text" {
+    assert redact("a <private> tag <private>x</private> keep <private>y</private> b")=="a [REDACTED] keep [REDACTED] b"
+    assert redact("a </private> b <private>c")=="a </private> b <private>c"
+}

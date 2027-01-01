@@ -1,0 +1,207 @@
+namespace bloodmem
+
+priv fn export_data(db: u64, project: str) -> str needs { Native } fails { Error } {
+    let args = [project.clone()]
+    let sessions = rows(db,"SELECT $SESSION FROM sessions WHERE ?1='' OR id IN (SELECT id FROM sessions WHERE project=?1 UNION SELECT session_id FROM observations WHERE project=?1 UNION SELECT session_id FROM user_prompts WHERE project=?1) ORDER BY started_at",args)?
+    let obs = rows(db,"SELECT json_set($OBS,'$.pinned',json(iif(o.pinned,'true','false'))) FROM observations o WHERE ?1='' OR coalesce(nullif(o.project,''),(SELECT project FROM sessions WHERE id=o.session_id))=?1 ORDER BY o.id",args)?
+    let prompts = rows(db,"SELECT json_patch($PROMPT,json_object('source_inbox_id',nullif(p.source_inbox_id,''))) FROM user_prompts p WHERE ?1='' OR coalesce(nullif(p.project,''),(SELECT project FROM sessions WHERE id=p.session_id))=?1 ORDER BY p.id",args)?
+    let deleted = rows(db,r#"WITH tomb AS (SELECT t.*,coalesce(nullif(t.project,''),nullif(s.project,''),
+        (SELECT project FROM sync_delete_tombstones WHERE entity='session' AND entity_key=t.session_id AND active=1)) owner
+        FROM prompt_tombstones t LEFT JOIN sessions s ON t.session_id=s.id)
+        SELECT json_patch('{}',json_object('sync_id',sync_id,'session_id',ifnull(session_id,''),'project',owner,
+        'source_inbox_id',nullif(source_inbox_id,''),'deleted_at',deleted_at)) FROM tomb WHERE ?1='' OR owner=?1 ORDER BY sync_id"#,args)?
+    let now = one(db,"SELECT json_quote($NOW)",[])?
+    let s = if sessions.len()==0 { "null" } else { array(sessions) }
+    let p = if prompts.len()==0 { "null" } else { array(prompts) }
+    let extra = if deleted.len()==0 { "" } else { ",\"prompt_tombstones\":${array(deleted)}" }
+    "{\"version\":\"0.2.0\",\"exported_at\":$now,\"sessions\":$s,\"observations\":${array(obs)},\"prompts\":$p$extra}"
+}
+
+priv fn timestamp(raw: str) -> i64 {
+    let s = raw.trim()
+    if s.len()==10 { s.push("T00:00:00Z") }
+    if s.contains(" ") { s = s.replace(" ","T"); s.push("Z") }
+    let t = std.time.parse_rfc3339(s) ?? return std.i64.MIN
+    t.ns
+}
+
+priv fn import_obs(db: u64, o: std.json.Value) -> str needs { Native } fails { Error } {
+    let sync = text(o,"sync_id")
+    if sync.trim() == "" { sync = one(db,"SELECT 'obs-'||lower(hex(randomblob(8)))",[])? }
+    let current = one(db,"SELECT json_object('id',id,'updated_at',updated_at,'created_at',created_at) FROM observations WHERE sync_id=? LIMIT 1",[sync.clone()])?
+    let created = text(o,"created_at")
+    let id = ""
+    if current != "" {
+        let old = parse(current)?
+        let time = timestamp(text(old,"updated_at"))
+        if time == std.i64.MIN || timestamp(text(o,"updated_at")) <= time { return "stale" }
+        if timestamp(created) == std.i64.MIN { created = text(old,"created_at") }
+        id = field(old,"id").encode()
+    }
+    // Local AUTOINCREMENT identities never come from the backup.
+    let _ = one(db,r#"INSERT INTO observations(id,sync_id,session_id,type,title,content,tool_name,project,scope,org,
+        topic_key,normalized_hash,revision_count,duplicate_count,last_seen_at,review_after,pinned,created_at,updated_at,deleted_at,superseded_by_sync_id)
+        VALUES(nullif(?2,''),?3,ifnull(?1->>'session_id',''),ifnull(?1->>'type',''),ifnull(?1->>'title',''),ifnull(?1->>'content',''),
+        ?1->>'tool_name',?1->>'project',?4,?1->>'org',nullif(?5,''),?6,max(1,ifnull(?1->>'revision_count',1)),
+        max(1,ifnull(?1->>'duplicate_count',1)),?1->>'last_seen_at',?1->>'review_after',ifnull(?1->>'pinned',0),
+        ?7,ifnull(?1->>'updated_at',''),?1->>'deleted_at',coalesce(nullif(?1->>'superseded_by_sync_id',''),
+        (SELECT superseded_by_sync_id FROM sync_delete_tombstones WHERE entity='observation' AND entity_key=?3)))
+        ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,type=excluded.type,title=excluded.title,
+        content=excluded.content,tool_name=excluded.tool_name,project=excluded.project,scope=excluded.scope,
+        org=coalesce(excluded.org,org),topic_key=excluded.topic_key,normalized_hash=excluded.normalized_hash,
+        revision_count=iif((?1->>'revision_count')>0,excluded.revision_count,revision_count),
+        duplicate_count=iif((?1->>'duplicate_count')>0,excluded.duplicate_count,duplicate_count),
+        last_seen_at=excluded.last_seen_at,review_after=excluded.review_after,pinned=excluded.pinned,
+        created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,
+        superseded_by_sync_id=coalesce(nullif(?1->>'superseded_by_sync_id',''),superseded_by_sync_id,excluded.superseded_by_sync_id)"#,
+        [o.encode(),id.clone(),sync,normalize_scope(text(o,"scope")),topic(text(o,"topic_key")),digest(text(o,"content")),created])?
+    if id == "" { "insert" } else { "update" }
+}
+
+priv fn import_tomb(db: u64, t: std.json.Value) needs { Native } fails { Error } {
+    let sync = text(t,"sync_id")
+    let sid = text(t,"session_id")
+    let inbox = text(t,"source_inbox_id")
+    let project = canonical(text(t,"project"))?
+    if sync == "" { fail Error { message: "import prompt tombstone: sync id is required" } }
+    if inbox != "" && sid.trim()=="" { fail Error { message: "import prompt tombstone ${std.json.encode(sync)}: session id is required for source inbox id" } }
+    let args = [sync.clone(),sid.clone(),inbox.clone()]
+    let label = "import prompt tombstone ${std.json.encode(sync)}: pulled prompt identity is invalid"
+    if one(db,r#"SELECT 1 FROM prompt_tombstones WHERE sync_id=?1 AND
+        ((?2<>'' AND session_id NOT IN ('',?2)) OR (?3<>'' AND source_inbox_id NOT IN ('',?3)))"#,args)? != "" {
+        fail Error { message: label.clone() }
+    }
+    // A replay of the same inbox can have another sync_id. Check the owner
+    // of every match, and retain both deletion identities, as in Store.Import.
+    let matched = rows(db,r#"SELECT json_object('sync',p.sync_id,'sid',p.session_id,'project',p.project,
+        'inbox',p.source_inbox_id,'parent',s.project) FROM user_prompts p LEFT JOIN sessions s ON s.id=p.session_id
+        WHERE p.sync_id=?1 OR (p.session_id=?2 AND p.source_inbox_id=nullif(?3,''))"#,args)?
+    let deleted = text(t,"deleted_at")
+    for raw in matched {
+        let prompt = parse(raw)?
+        let parent = canonical(text(prompt,"parent"))?
+        let owner = canonical(text(prompt,"project"))?
+        if owner=="" { owner = parent.clone() }
+        if (project=="" && owner!=parent) || (project!="" && owner!=project) { fail Error { message: "$label: project ownership conflict" } }
+        let local = text(prompt,"sync")
+        let _ = one(db,"DELETE FROM user_prompts WHERE sync_id=?",[local.clone()])?
+        record_tomb(db,PromptIdentity { sync: local, sid: text(prompt,"sid"), inbox: text(prompt,"inbox"), project: owner },deleted,label)?
+    }
+    record_tomb(db,PromptIdentity { sync, sid, inbox, project },deleted,label)?
+}
+
+priv struct PromptIdentity { sync: str, sid: str, inbox: str, project: str }
+
+priv fn record_tomb(db: u64, p: PromptIdentity, deleted: str, label: str) needs { Native } fails { Error } {
+    let args = [p.sync.clone(),p.sid.clone(),p.inbox.clone(),p.project.clone()]
+    if one(db,r#"SELECT 1 FROM prompt_tombstones WHERE sync_id=?1 AND
+        ((?2<>'' AND session_id NOT IN ('',?2)) OR (?3<>'' AND source_inbox_id NOT IN ('',?3)) OR (?4<>'' AND project NOT IN ('',?4)))"#,args)? != "" {
+        fail Error { message: "$label: prompt tombstone ${std.json.encode(p.sync)} conflicts with established identity" }
+    }
+    let _ = one(db,r#"INSERT INTO prompt_tombstones(sync_id,session_id,source_inbox_id,project,deleted_at)
+        VALUES(?,?,nullif(?,''),nullif(?,''),?) ON CONFLICT(sync_id) DO UPDATE SET
+        session_id=coalesce(nullif(excluded.session_id,''),session_id),project=coalesce(excluded.project,project),
+        source_inbox_id=coalesce(excluded.source_inbox_id,source_inbox_id),deleted_at=excluded.deleted_at"#,
+        [p.sync.clone(),p.sid.clone(),p.inbox.clone(),p.project.clone(),deleted.clone()])?
+}
+
+priv fn import_prompt(db: u64, p: std.json.Value) -> bool needs { Native } fails { Error } {
+    let sync = text(p,"sync_id")
+    let sid = text(p,"session_id")
+    let inbox = text(p,"source_inbox_id")
+    let created = text(p,"created_at")
+    if sync.trim()=="" { sync = one(db,"SELECT 'prompt-'||lower(hex(randomblob(8)))",[])? }
+    if inbox != "" && one(db,"SELECT 1 FROM prompt_tombstones WHERE session_id=? AND source_inbox_id=? LIMIT 1",[sid.clone(),inbox.clone()])? != "" { return false }
+    let tomb = one(db,"SELECT json_object('deleted_at',deleted_at,'inbox',source_inbox_id) FROM prompt_tombstones WHERE sync_id=?",[sync.clone()])?
+    if tomb != "" {
+        let t = parse(tomb)?
+        let deleted = timestamp(text(t,"deleted_at"))
+        if text(t,"inbox")!="" || deleted==std.i64.MIN || timestamp(created)<=deleted { return false }
+        let _ = one(db,"DELETE FROM prompt_tombstones WHERE sync_id=?",[sync.clone()])?
+    }
+    if inbox != "" {
+        let prev = one(db,"SELECT json_object('session_id',session_id,'project',project,'inbox',source_inbox_id) FROM user_prompts WHERE sync_id=? ORDER BY id DESC LIMIT 1",[sync.clone()])?
+        if prev != "" {
+            let old = parse(prev)?
+            if text(old,"session_id") != sid || canonical(text(old,"project"))? != canonical(text(p,"project"))? || (text(old,"inbox") != "" && text(old,"inbox") != inbox) {
+                fail Error { message: "import prompt ${field(p,"id").encode()}: conflicting inbox identity" }
+            }
+            let _ = one(db,"UPDATE user_prompts SET source_inbox_id=? WHERE sync_id=? AND ifnull(source_inbox_id,'')=''",[inbox.clone(),sync.clone()])?
+        }
+    }
+    one(db,r#"INSERT INTO user_prompts(sync_id,session_id,content,project,created_at,source_inbox_id)
+        SELECT ?1,?2,?3,?4,?5,nullif(?6,'') WHERE NOT EXISTS (SELECT 1 FROM user_prompts
+        WHERE sync_id=?1 OR (session_id=?2 AND source_inbox_id=nullif(?6,''))) RETURNING id"#,
+        [sync,sid,text(p,"content"),text(p,"project"),created,inbox])? != ""
+}
+
+priv fn import_data(db: u64, a: std.json.Value) -> str needs { Native } fails { Error } {
+    if a.get_view("version") is .Some(ver) && !ver.is_str() { fail Error { message: "invalid backup version" } }
+    let version = text(a,"version")
+    if version != "" && version != "0.1.0" && version != "0.2.0" {
+        fail Error { message: "import: unsupported export version ${std.json.encode(version)}" }
+    }
+    if a.get_view("relations") is .Some(rel) && !rel.is_null() && (!rel.is_array() || rel.len()!=0) { fail Error { message: "backup relations are not supported" } }
+    if field(a,"sessions").is_null() && field(a,"observations").is_null() && field(a,"prompts").is_null()
+        && field(a,"prompt_tombstones").is_null() && version=="" {
+        fail Error { message: "unrecognized backup" }
+    }
+    let ns: u64 = 0
+    let ni: u64 = 0
+    let nu: u64 = 0
+    let stale: u64 = 0
+    let np: u64 = 0
+    for name in ["sessions","observations","prompt_tombstones","prompts"] {
+        let items = field(a,name)
+        if items.is_null() { continue }
+        if !items.is_array() { fail Error { message: "$name must be an array" } }
+        for i in 0..items.len() {
+            let v = items.at(i) ?? fail Error { message: "missing row" }
+            backup_row(name,v)?
+            if name == "sessions" {
+                let id = text(v,"id")
+                let mode = text(v,"ownership_mode")
+                if id.trim()=="" { fail Error { message: "import session: session id is required" } }
+                if v.get_view("directory") is .Some(d) && !d.is_str() { fail Error { message: "import session ${std.json.encode(id)}: directory must be a JSON string" } }
+                if mode != "" && mode != "shared" && mode != "project_owned" { fail Error { message: "import session $id: invalid session ownership mode ${std.json.encode(mode)}" } }
+                if one(db,r#"INSERT OR IGNORE INTO sessions(id,project,ownership_mode,directory,started_at,ended_at,summary)
+                    VALUES(?2,?3,coalesce(nullif(?4,''),'shared'),?5,?6,?1->>'ended_at',?1->>'summary') RETURNING id"#,
+                    [v.encode(),id,text(v,"project"),mode,text(v,"directory"),text(v,"started_at")])? != "" { ns += 1 }
+            } else if name == "observations" {
+                let outcome = try { import_obs(db,v)? } catch {
+                    Error { message } => {
+                        let id = (v.get("id") ?? std.json.Value.from_i64(0)).encode()
+                        fail Error { message: "import observation $id: $message" }
+                    }
+                }
+                match outcome {
+                    "insert" => { ni += 1 }
+                    "update" => { nu += 1 }
+                    _ => { stale += 1 }
+                }
+            } else if name == "prompt_tombstones" { import_tomb(db,v)? }
+            else if import_prompt(db,v)? { np += 1 }
+        }
+    }
+    "{\"sessions_imported\":$ns,\"observations_imported\":$ni,\"observations_updated\":$nu,\"observations_skipped_stale\":$stale,\"prompts_imported\":$np}"
+}
+
+// Validate before SQLite extracts values. Non-string content must never
+// overwrite an existing memory as an empty string on a newer snapshot.
+priv fn backup_row(name: str, v: std.json.Value) fails { Error } {
+    if !v.is_object() { fail Error { message: "invalid backup row" } }
+    let strings = match name {
+        "sessions" => "id project ownership_mode started_at ended_at summary",
+        "observations" => "sync_id session_id type title content tool_name project scope org topic_key last_seen_at review_after superseded_by_sync_id created_at updated_at deleted_at",
+        _ => "sync_id session_id content project source_inbox_id created_at deleted_at",
+    }
+    for k in std.text.split_whitespace(strings) {
+        if v.get_view(k) is .Some(value) && !value.is_null() && !value.is_str() { fail Error { message: "invalid $name field: $k" } }
+    }
+    if name!="sessions" {
+        for k in ["id","revision_count","duplicate_count"] {
+            if v.get_view(k) is .Some(value) && !value.is_null() && value.as_i64() is .None { fail Error { message: "invalid $name field: $k" } }
+        }
+        if v.get_view("pinned") is .Some(value) && !value.is_null() && !value.is_bool() { fail Error { message: "invalid pinned state" } }
+    }
+}

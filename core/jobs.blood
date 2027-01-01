@@ -1,0 +1,104 @@
+namespace bloodmem
+
+// Optional local outbox for hosts. Excluded from MCP and backups.
+// The transaction that publishes a memory also retires its source.
+@derive(Copy)
+pub enum Job { Capture, Claim, Complete, Skip, Retry, Status, Receipt }
+
+pub fn work(path: str, action: Job, args: std.json.Value) -> str needs { Native } fails { Error } {
+    transaction(path,"",args,.Some(action))?
+}
+
+priv const OUTBOX: str = r#"
+CREATE TABLE IF NOT EXISTS local_learning(
+    seq INTEGER PRIMARY KEY,
+    event TEXT UNIQUE NOT NULL, session_id TEXT NOT NULL, project TEXT NOT NULL,
+    scope TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, payload TEXT,
+    state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+    lease TEXT, expires INTEGER, observation_id INTEGER, reason TEXT,
+    captured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS learning_pending ON local_learning(seq) WHERE payload IS NOT NULL;
+"#
+
+priv fn jobs(db: u64, action: Job, a: std.json.Value) -> str needs { Native } fails { Error } {
+    script(db,OUTBOX)?
+    let event = text(a,"event")
+    let lease = text(a,"lease")
+    match action {
+        .Capture => {
+            let project = canonical(text(a,"project"))?
+            let sid = text(a,"session_id")
+            let scope = text(a,"scope")
+            let payload = field(a,"payload")
+            if event=="" || sid=="" || project=="" || project.contains("/") || project.contains("\\")
+                || scope!=normalize_scope(scope) || !payload.is_object() || payload.encode().len()>32768 {
+                fail Error { message: "invalid learning event" }
+            }
+            let _ = one(db,r#"INSERT INTO local_learning(event,session_id,project,scope,provider,model,payload)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(event) DO NOTHING"#,
+                [event.clone(),sid,project,scope,text(a,"provider"),text(a,"model"),payload.encode()])?
+            one(db,"SELECT state FROM local_learning WHERE event=?",[event])?
+        },
+        // Look up the exact turn. A different session can finish more recently.
+        .Receipt => one(db,r#"SELECT state FROM local_learning
+            WHERE event=? AND session_id=? AND project=? AND scope=?"#,
+            [event,text(a,"session_id"),text(a,"project"),text(a,"scope")])?,
+        .Status => one(db,r#"SELECT json_object('captured',count(*),
+            'pending',count(*) FILTER(WHERE state='pending'),
+            'processing',count(*) FILTER(WHERE state='processing'),
+            'retry',count(*) FILTER(WHERE state='retry'),
+            'none',count(*) FILTER(WHERE state='none'),
+            'saved',count(*) FILTER(WHERE state='saved'),
+            'failed',count(*) FILTER(WHERE state='failed'),
+            'latest',json((SELECT json_object('event',event,'state',state,'attempts',attempts,
+                'reason',reason,'observation_id',observation_id,'at',updated_at)
+                FROM local_learning ORDER BY seq DESC LIMIT 1)),
+            'last_error',(SELECT reason FROM local_learning WHERE reason IS NOT NULL ORDER BY seq DESC LIMIT 1))
+            FROM local_learning"#,[])?,
+        .Claim => {
+            // Strict FIFO, including while a worker is away at the provider.
+            // A stale lease can never overwrite the new worker's answer.
+            script(db,r#"UPDATE local_learning SET state='failed', reason='lease expired',payload=NULL,
+                updated_at=CURRENT_TIMESTAMP,lease=NULL,expires=NULL
+                WHERE state='processing' AND expires<=unixepoch() AND attempts>=3"#)?
+            one(db,r#"UPDATE local_learning SET state='processing',attempts=attempts+1,
+                lease=lower(hex(randomblob(16))),expires=unixepoch()+40,updated_at=CURRENT_TIMESTAMP
+                WHERE seq=(SELECT seq FROM local_learning WHERE payload IS NOT NULL ORDER BY seq LIMIT 1)
+                AND (expires IS NULL OR expires<=unixepoch()) AND attempts<3
+                RETURNING json_object('event',event,'session_id',session_id,'project',project,'scope',scope,
+                    'provider',provider,'model',model,'payload',json(payload),'attempts',attempts,'lease',lease)"#,[])?
+        },
+        .Retry | .Skip | .Complete => {
+            let raw = one(db,r#"SELECT json_object('session_id',session_id,'project',project,'scope',scope,'attempts',attempts)
+                FROM local_learning WHERE event=? AND lease=? AND expires>unixepoch() AND state='processing'"#,
+                [event.clone(),lease])?
+            if raw=="" { fail Error { message: "stale or unknown learning lease" } }
+            let job = parse(raw)?
+            let state = "none"
+            let id = ""
+            let why = ""
+            if action is .Retry {
+                state = if field(job,"attempts").encode()=="3" { "failed" } else { "retry" }
+                why = text(a,"reason")
+            }
+            if action is .Complete {
+                let owner = text(job,"project")
+                let sid = text(job,"session_id")
+                let start = parse(one(db,"SELECT json_object('id',?,'project',?)",[sid.clone(),owner.clone()])?)?
+                let _ = session(db,"mem_session_start",start,owner)?
+                // Identity, scope and idempotency always come from the claim.
+                let obs = parse(one(db,r#"SELECT json_object('session_id',?,'project',?,'scope',?,'operation_id',?,
+                    'type',?,'title',?,'content',?,'topic_key',?,'tool_name',?)"#,
+                    [sid,owner.clone(),text(job,"scope"),"pi/$event",text(a,"type"),text(a,"title"),
+                     text(a,"content"),text(a,"topic_key"),"ax/$event"])?)?
+                id = save(db,obs,owner)?
+                state = "saved"
+            }
+            one(db,r#"UPDATE local_learning SET state=?1,lease=NULL,expires=NULL,reason=nullif(?2,''),
+                observation_id=nullif(?3,''),payload=iif(?1='retry',payload,NULL),updated_at=CURRENT_TIMESTAMP
+                WHERE event=?4 RETURNING state"#,[state,why,id,event])?
+        },
+    }
+}

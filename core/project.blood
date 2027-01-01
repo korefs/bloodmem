@@ -1,0 +1,100 @@
+namespace bloodmem
+
+priv fn identity(raw: str, source: str) -> str needs { Native } fails { Error } {
+    let name = canonical(raw)?
+    if name=="" || name.contains("/") || name.contains("\\") { fail Error { message: "invalid project name" } }
+    for ch in name.chars() {
+        let c: u32 = ch
+        if c<32 || c==127 { fail Error { message: "project contains control characters" } }
+    }
+    "{\"project\":${std.json.encode(name)},\"source\":\"$source\"}"
+}
+
+priv fn git(dir: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.timeout_ns = 2000000000
+    cmd.args.push("-C")
+    cmd.args.push(dir.clone())
+    for arg in args { cmd.args.push(arg.clone()) }
+    let output = std.sys.Process.run(cmd) ?? return ""
+    output.stdout.trim()
+}
+
+priv fn repo_name(raw: str) -> str {
+    let url = std.text.strip_suffix(raw,".git") ?? raw.clone()
+    let parts = url.replace("\\","/").replace(":","/").split("/")
+    let name = ""
+    for part in parts { if part!="" { name = part.trim() } }
+    name
+}
+
+pub fn detect(dir: str, explicit: str, override_name: str) -> str needs { Native, std.sys.Process, std.sys.Fs } fails { Error } {
+    if explicit.trim()!="" { return identity(explicit,"explicit_override")? }
+    if override_name.trim()!="" { return identity(override_name,"process_override")? }
+    let root = git(dir,["rev-parse","--show-toplevel"])
+    let current = dir.clone()
+    loop {
+        let path = std.path.join(current,".bloodmem/config.json")
+        if std.sys.Fs.exists(path) ?? false {
+            let config = std.sys.Fs.read_text(path) ?? fail Error { message: "invalid .bloodmem/config.json" }
+            return identity(text(parse(config)?,"project_name"),"config")?
+        }
+        if current==root || root=="" { break }
+        let parent = std.path.parent(current) ?? break
+        if parent==current { break }
+        current = parent
+    }
+    let child = ""
+    if root=="" {
+        let entries = std.sys.Fs.list(dir) ?? fail Error { message: "cannot list directory" }
+        let noise = " node_modules vendor __pycache__ target dist build "
+        for entry in entries {
+            if entry.kind!=.Dir || entry.name.starts_with(".") || noise.contains(" ${entry.name} ") { continue }
+            let candidate = std.path.join(dir,entry.name)
+            if std.sys.Fs.exists(std.path.join(candidate,".git")) ?? false {
+                if child!="" { fail Error { message: "ambiguous project: specify project" } }
+                child = candidate
+            }
+        }
+        if child=="" { return identity(std.path.file_name(dir) ?? "unknown","dir_basename")? }
+        root = child.clone()
+    }
+    let remote = repo_name(git(root,["remote","get-url","origin"]))
+    let name = if remote!="" { remote.clone() } else { std.path.file_name(root) ?? "unknown" }
+    identity(name,if child!="" { "git_child" } else if remote!="" { "git_remote" } else { "git_root" })?
+}
+
+test "project remote names" {
+    assert repo_name("git@host:user/Repo.git")=="Repo"
+    assert repo_name("C:\\repos\\repo.git")=="repo"
+}
+
+// Capture evidence belongs to the initial insertion only. It never grants ownership.
+priv fn validate_provenance(e: std.json.Value) fails { Error } {
+    if e.is_null() { return }
+    for k in ["source","directory","raw_project"] {
+        if e.get_view(k) is .Some(v) && !v.is_str() { fail Error { message: "invalid project_provenance: $k must be a string" } }
+    }
+    let source = text(e,"source")
+    match source {
+        "" | "unknown" | "git_remote" | "git_root" | "git_child" | "dir_basename" | "ambiguous"
+        | "explicit_override" | "session" | "user_selected_after_ambiguous_project" | "request_body"
+        | "config" | "all_projects" | "process_override" | "stored_project" | "unbound_git" => (),
+        _ => fail Error { message: "invalid project_provenance: unsupported source ${std.json.encode(source)}" }
+    }
+}
+
+priv fn capture(db: u64, kind: str, id: str, a: std.json.Value) needs { Native } fails { Error } {
+    let _ = one(db,"DELETE FROM capture_project_provenance WHERE entity_kind=? AND entity_id=?",[kind.clone(),id.clone()])?
+    let e = field(a,"project_provenance")
+    if !e.is_null() {
+        let _ = one(db,"INSERT INTO capture_project_provenance(entity_kind,entity_id,source,directory,raw_project) VALUES(?,?,coalesce(nullif(?,''),'unknown'),?,?)",
+            [kind.clone(),id.clone(),text(e,"source"),text(e,"directory"),text(e,"raw_project")])?
+    }
+}
+
+priv fn provenance(db: u64, a: std.json.Value) -> str needs { Native } fails { Error } {
+    let result = one(db,r#"SELECT json_patch('{}',json_object('source',source,'directory',nullif(directory,''),'raw_project',nullif(raw_project,'')))
+        FROM capture_project_provenance WHERE entity_kind=? AND entity_id=?"#,[text(a,"entity_kind"),text(a,"entity_id")])?
+    if result=="" { "null" } else { result }
+}

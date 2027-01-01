@@ -1,0 +1,153 @@
+namespace bloodmem
+
+priv const RANK: str = "bm25(observations_fts,5.0,1.0,0.0,0.0,0.0,3.0)"
+priv const BOOST: str = r#"(1.0 + CASE WHEN o.pinned THEN 0.10 ELSE 0.0 END
+    + 0.06*(1.0/(1.0+max(0.0,julianday('now')-coalesce(julianday(o.last_seen_at),julianday(o.updated_at),julianday(o.created_at),julianday('now')))/30.0))
+    + 0.04*((max(0,coalesce(o.revision_count,0))+max(0,coalesce(o.duplicate_count,0)))/
+        (max(0,coalesce(o.revision_count,0))+max(0,coalesce(o.duplicate_count,0))+4.0)))"#
+
+priv fn short(term: str) -> bool {
+    let count: u64 = 0
+    for ch in term.chars() {
+        let c = ""
+        std.text.push_char(mut c,ch)
+        if !"̧̨̛̣̤̥̦̭̮̰̱̀́̂̃̄̆̇̈̉̊̋̌̏̑".contains(c) { count += 1 }
+        if count == 3 { return false }
+    }
+    true
+}
+
+priv fn terms(q: str, relevance: bool) -> Vec<str> {
+    let result = Vec<str>.new()
+    for word in std.text.split_whitespace(q) {
+        let v = std.text.trim_matches(word,"\"")
+        if v == "" { continue }
+        if relevance {
+            let start: u64 = 0
+            let end = v.len()
+            loop {
+                if !v[start..].starts_with("¿") && !v[start..].starts_with("¡") { break }
+                start += 2
+            }
+            loop {
+                if end <= start || !v.is_char_boundary(end-1) || !"?!.,;:".contains(v[end-1..end]) { break }
+                end -= 1
+            }
+            let trimmed = std.text.trim_matches(v[start..end].clone(),"\"")
+            if !short(trimmed) { v = trimmed }
+        }
+        result.push(v)
+    }
+    result
+}
+
+priv fn like_group(mut args: Vec<str>, term: str, prompts: bool) -> str {
+    let literal = term.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
+    args.push("%$literal%")
+    let pred = "LIKE ?${args.len()} ESCAPE '\\'"
+    if prompts { "(p.content $pred OR p.project $pred)" }
+    else { "(o.title $pred OR o.content $pred OR o.tool_name $pred OR o.type $pred OR o.project $pred OR o.topic_key $pred)" }
+}
+
+priv fn merge_hits(mut result: Vec<str>, hits: Vec<str>, limit: u64) fails { Error } {
+    let seen = Vec<str>.new()
+    for hit in result { seen.push(field(parse(hit)?,"id").encode()) }
+    for hit in hits {
+        if result.len() >= limit { break }
+        if !seen.contains(field(parse(hit)?,"id").encode()) { result.push(hit.clone()) }
+    }
+}
+
+priv fn ranked(db: u64, a: std.json.Value, project: str, q: str, limit: u64, any: bool, prompts: bool) -> Vec<str> needs { Native } fails { Error } {
+    let args = Vec<str>.new()
+    args.push(project.clone())
+    let filters = "(?1='' OR p.project=?1)"
+    if !prompts {
+        let area = text(a,"scope")
+        args.push(text(a,"type"))
+        args.push(if area == "" { "" } else { normalize_scope(area) })
+        args.push(text(a,"org"))
+        filters = "o.deleted_at IS NULL AND (?1='' OR lower(o.project)=?1) AND (?2='' OR o.type=?2) AND (?3='' OR o.scope=?3) AND (?4='' OR o.org=?4)"
+    }
+    let result = Vec<str>.new()
+    if !prompts && q.contains("/") {
+        args.push(q.clone())
+        result = rows(db,"SELECT json_set($OBS,'$.rank',-1000) FROM observations o WHERE $filters AND o.topic_key=?5 ORDER BY o.updated_at DESC LIMIT $limit",args)?
+        args.truncate(4)
+    }
+    let words = terms(q,any)
+    let long = Vec<str>.new()
+    let small = Vec<str>.new()
+    for w in words {
+        if short(w) { small.push(w.clone()) }
+        else {
+            let v = if any { w.replace("\"\"","\"") } else { w.clone() }
+            let escaped = v.replace("\"","\"\"")
+            long.push("\"$escaped\"")
+        }
+    }
+    if small.len() > 0 && words.len() > 768 {
+        fail Error { message: "fts query too large: got ${words.len()} terms; maximum is 768 terms for short-term search; shorten the query and retry" }
+    }
+    if prompts && small.len() > 0 { small = words.clone(); long.truncate(0) }
+    let use_fts = long.len() > 0
+    if !use_fts && small.len() == 0 { return result }
+    if small.len() > 0 && (!any || !use_fts) {
+        let groups = Vec<str>.new()
+        for w in small { groups.push(like_group(mut args,w,prompts)) }
+        let joiner = if any { " OR " } else { " AND " }
+        filters.push(" AND (${std.text.join(groups,joiner)})")
+    }
+    let from = "observations o"
+    let order = "datetime(o.updated_at) DESC,o.id DESC"
+    let rank = "0.0"
+    if prompts { from = "user_prompts p"; order = "p.created_at DESC,p.id DESC" }
+    if use_fts {
+        let table = if prompts { "prompts_fts" } else { "observations_fts" }
+        let alias = if prompts { "p" } else { "o" }
+        from = "$table fts CROSS JOIN $from ON $alias.id=fts.rowid"
+        args.push(std.text.join(long,if any { " OR " } else { " " }))
+        filters.push(" AND $table MATCH ?${args.len()}")
+        rank = RANK
+        order = if prompts { "fts.rank" } else { "$RANK * $BOOST ASC,coalesce(nullif(o.sync_id,''),printf('%020d',o.id)),o.id" }
+    }
+    let columns = if prompts { PROMPT } else if !use_fts { "json_set($OBS,'$.rank',0)" } else { "json_set($OBS,'$.rank',json(printf('%!.17g',$rank)))" }
+    let hits = rows(db,"SELECT $columns FROM $from WHERE $filters ORDER BY $order LIMIT $limit",args)?
+    merge_hits(mut result,hits,limit)?
+    result
+}
+
+priv fn search(db: u64, a: std.json.Value, project: str, prompts: bool) -> str needs { Native } fails { Error } {
+    let q = text(a,"query")
+    let mode = text(a,"match_mode")
+    if mode != "" && mode != "all" && mode != "any" { fail Error { message: "invalid match_mode ${std.json.encode(mode)}: must be \"all\" or \"any\"" } }
+    if q.len() > 65536 { fail Error { message: "fts query too large: got ${q.len()} bytes; maximum is 65536 bytes; shorten the query and retry" } }
+    if q.trim()=="" && (mode=="all" || prompts) {
+        let label = if prompts { "search prompts" } else { "search" }
+        fail Error { message: "$label: SQL logic error: fts5: syntax error near \"\" (1)" }
+    }
+    let limit = positive(a,"limit",10)
+    if prompts { return nullable_list(ranked(db,a,text(a,"project"),q,limit,false,true)?) }
+    if limit > 20 { limit = 20 }
+    if mode != "" { return nullable_list(ranked(db,a,project,q,limit,mode=="any",false)?) }
+    // Reserve ceil(limit/2) for full matches, then the 12 longest distinct terms.
+    let distinct = Vec<str>.new()
+    let seen = Set<str>.new()
+    for w in terms(q,true) { if seen.insert(w.clone()) { distinct.push(w.clone()) } }
+    if distinct.len()==0 { return "[]" }
+    if distinct.len() > 12 {
+        let top = Vec<str>.new()
+        for i in 0..12 {
+            let best = ""
+            for w in distinct {
+                if !top.contains(w) && std.text.char_count(w) > std.text.char_count(best) { best = w.clone() }
+            }
+            top.push(best)
+        }
+        distinct = top
+    }
+    let hits = ranked(db,a,project,q,(limit+1)/2,false,false)?
+    let partial = ranked(db,a,project,std.text.join(distinct," "),limit,true,false)?
+    merge_hits(mut hits,partial,limit)?
+    nullable_list(hits)
+}

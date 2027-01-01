@@ -1,0 +1,41 @@
+namespace probe
+
+@derive(sql.Row)
+struct Hit { id: i64, rank: f64 }
+
+@derive(sql.Row)
+struct Count { n: i64 }
+
+// Exercise the tokenizer and search query used by Bloodmem.
+// Run the query independently, even when the virtual table cannot be created.
+pub fn main() needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Memory } {
+        sql.exec_script(r#"
+            CREATE TABLE observations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT,
+                content TEXT,tool_name TEXT,type TEXT,project TEXT,topic_key TEXT,deleted_at TEXT);
+            ALTER TABLE observations ADD COLUMN org TEXT;
+            CREATE INDEX idx_obs_org ON observations(org);
+            INSERT INTO observations(title,project,org) VALUES('café','alpha','qa');
+        "#)?
+        let counts = sql.query_as<Count>("SELECT count(*) AS n FROM observations WHERE lower(project)=? AND org=? AND deleted_at IS NULL",[sql.text("alpha"),sql.text("qa")])?
+        assert counts[0].n==1
+        let available = try {
+            sql.exec_script("CREATE VIRTUAL TABLE observations_fts USING fts5(title, content, tool_name, type, project, topic_key, tokenize='trigram remove_diacritics 1', content='observations', content_rowid='id')")?
+            true
+        } catch {
+            sql.Error.Usage => false
+            _ => ?
+        }
+        if available {
+            sql.exec_script("INSERT INTO observations_fts(rowid,title) VALUES(1,'café')")?
+        } else { std.sys.Stdio.eprintln("CREATE VIRTUAL TABLE: Error.Usage") }
+        try {
+            let hits = sql.query_as<Hit>("SELECT o.id, bm25(observations_fts,5.0,1.0,0.0,0.0,0.0,3.0) AS rank FROM observations_fts fts CROSS JOIN observations o ON o.id=fts.rowid WHERE observations_fts MATCH ? AND o.deleted_at IS NULL", [sql.text("cafe")])?
+            assert available && hits.len()==1 && hits[0].id==1 && hits[0].rank<0.0
+            std.sys.Stdio.eprintln("FTS OK, re-evaluate native adapter")
+        } catch { e => {
+            assert !available
+            std.sys.Stdio.eprintln("MATCH / bm25 after failed DDL: $e")
+        } }
+    }
+}

@@ -1,0 +1,61 @@
+namespace cli
+
+priv fn rpc_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn response(path: str, line: str) -> str needs { bloodmem.Native, std.sys.Fs, std.sys.Env, std.sys.FsSys, std.sys.Process } {
+    let r = std.json.Value.parse(line) ?? return rpc_error("null",-32700,"Parse error")
+    let method = bloodmem.text(r,"method")
+    let key = bloodmem.field(r,"id")
+    if bloodmem.text(r,"jsonrpc")!="2.0" || method=="" || !(key.is_null() || key.is_number() || key.is_str()) {
+        return rpc_error("null",-32600,"Invalid Request")
+    }
+    if key.is_null() { return "" }
+    let id = key.encode()
+    let params = bloodmem.field(r,"params")
+    let result = match method {
+        "initialize" => {
+            let requested = bloodmem.text(params,"protocolVersion")
+            let version = match requested {
+                "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => requested.clone(),
+                _ => "2025-11-25",
+            }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodmem\",\"version\":\"0.1.0\"}}"
+        }
+        "ping" => "{}",
+        "tools/list" => "{\"tools\":${bloodmem.tools()}}",
+        "tools/call" => {
+            let name = bloodmem.text(params,"name")
+            if name=="" || name=="migrate" { return rpc_error(id,-32602,"Invalid tool") }
+            let a = params.get("arguments") ?? (std.json.Value.parse("{}") ?? std.json.Value.Null)
+            try {
+                let out = invoke(path,name,a)?
+                "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(out)}}],\"isError\":false}"
+            } catch {
+                bloodmem.Error { message } => "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(message)}}],\"isError\":true}"
+            }
+        }
+        _ => return rpc_error(id,-32601,"Method not found"),
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+// Buffer bytes, not text: a UTF-8 scalar may straddle two reads.
+priv fn serve(path: str) needs { std.sys.Stdio, bloodmem.Native, std.sys.Fs, std.sys.Env, std.sys.FsSys, std.sys.Process } fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let buf = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut buf)? == 0 { break }
+        for b in buf.view_of() {
+            if b == 10 {
+                let out = response(path,line.to_str() ?? "")
+                if out!="" { std.sys.Stdio.write_out("$out\n")? }
+                line.clear()
+            } else {
+                if line.len() >= 67108864 { std.sys.Stdio.eprintln("MCP frame exceeds 64 MiB"); return }
+                line.push_byte(b)
+            }
+        }
+    }
+}

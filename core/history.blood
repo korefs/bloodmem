@@ -1,0 +1,64 @@
+namespace bloodmem
+
+priv fn positive(a: std.json.Value, key: str, fallback: u64) -> u64 {
+    if field(a,key).as_u64() is .Some(n) && n>0 { return n }
+    fallback
+}
+
+priv fn recent(db: u64, tool: str, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let n = positive(a,"limit",20)
+    if tool=="mem_recent_prompts" {
+        return nullable_list(rows(db,"SELECT $PROMPT FROM user_prompts p WHERE ?1='' OR project=?1 ORDER BY created_at DESC LIMIT $n",[project.clone()])?)
+    }
+    let base = "SELECT $OBS FROM observations o WHERE deleted_at IS NULL AND (?1='' OR lower(project)=?1)"
+    if tool=="mem_needs_review" {
+        return nullable_list(rows(db,"$base AND datetime(review_after)<=datetime('now') ORDER BY datetime(review_after),id LIMIT $n",[project.clone()])?)
+    }
+    let area = text(a,"scope")
+    if area!="" { area = normalize_scope(area) }
+    nullable_list(rows(db,"$base AND (?2='' OR scope=?2) ORDER BY datetime(created_at) DESC,id DESC LIMIT $n",[project.clone(),area])?)
+}
+
+priv fn prompt_source(db: u64, sync: str) -> str needs { Native } fails { Error } {
+    let result = rows(db,r#"SELECT json_object('SessionID',session_id,'SourceInboxID',source_inbox_id,
+        'Project',project,'SyncID',sync_id,'Kind',kind) FROM (
+        SELECT session_id,source_inbox_id,project,sync_id,'live' kind FROM user_prompts WHERE sync_id=?1
+        UNION ALL SELECT session_id,source_inbox_id,project,sync_id,'deleted' FROM prompt_tombstones WHERE sync_id=?1)
+        LIMIT 2"#,[sync.clone()])?
+    if result.len()!=1 { return "null" }
+    let r = parse(result[0])?
+    for k in ["SessionID","SourceInboxID","Project","SyncID"] {
+        if text(r,k).trim()=="" { return "null" }
+    }
+    result[0].clone()
+}
+
+priv fn timeline(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let id = field(a,"observation_id").encode()
+    let focus = one(db,"SELECT $OBS FROM observations o WHERE id=? AND deleted_at IS NULL",[id.clone()])?
+    if focus=="" { fail Error { message: "observation not found" } }
+    let obs = parse(focus)?
+    if project!="" && std.text.lower(text(obs,"project").trim())!=project { fail Error { message: "observation not found in resolved project" } }
+    let sid = text(obs,"session_id")
+    // Like TimelineForProject, suppress the whole header if *any* historical
+    // record in this session belongs to another project, even a deleted one.
+    let header = one(db,"SELECT $SESSION FROM sessions WHERE id=?",[sid.clone()])?
+    if header=="" { header="null" }
+    let owners = rows(db,"SELECT DISTINCT ifnull(project,'') FROM observations WHERE session_id=?",[sid.clone()])?
+    let matches = Vec<str>.new()
+    if project!="" {
+        if std.text.lower(text(parse(header)?,"project").trim())!=project { header="null" }
+        for owner in owners {
+            if std.text.lower(owner.trim())==project { matches.push(owner.clone()) } else { header="null" }
+        }
+    }
+    let filter = "session_id=?1 AND deleted_at IS NULL AND (?2='[]' OR project IN (SELECT value FROM json_each(?2)))"
+    let count = one(db,"SELECT count(*) FROM observations WHERE $filter",[sid.clone(),std.json.encode(matches)])?
+    let args = [sid,std.json.encode(matches),id]
+    let entry = "json_set(json_remove($OBS,'$.sync_id','$.org','$.review_after'),'$.is_focus',json('false'))"
+    let n = positive(a,"before",5)
+    let m = positive(a,"after",5)
+    let left = rows(db,"SELECT item FROM (SELECT id,$entry AS item FROM observations o WHERE $filter AND id<?3 ORDER BY id DESC LIMIT $n) ORDER BY id",args)?
+    let right = rows(db,"SELECT $entry FROM observations o WHERE $filter AND id>?3 ORDER BY id LIMIT $m",args)?
+    "{\"focus\":$focus,\"before\":${nullable_list(left)},\"after\":${nullable_list(right)},\"session_info\":$header,\"total_in_range\":$count}"
+}

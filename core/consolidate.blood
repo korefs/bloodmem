@@ -1,0 +1,82 @@
+namespace bloodmem
+
+// consolidate:v2 uses Go's JSON string escaping and struct field order.
+priv fn go_json(s: str) -> str {
+    s.replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026").replace(" ","\\u2028").replace(" ","\\u2029")
+}
+
+// consolidateSyncIDPattern in the original is obs-[0-9a-f]+. Consume the
+// entire hex run so an ID prefix is never mistaken for a reference.
+priv fn cycle(body: str, links: Vec<str>) -> bool {
+    let pos = body.find("## consolidated_from") ?? return false
+    loop {
+        let start = body.find_from("obs-",pos) ?? return false
+        pos = start+4
+        loop {
+            if pos==body.len() { break }
+            let b = body.byte(pos)
+            if !(b>=48 && b<=57 || b>=97 && b<=102) { break }
+            pos += 1
+        }
+        if pos>start+4 && links.contains(body[start..pos]) { return true }
+    }
+}
+
+priv fn consolidate(db: u64, a: std.json.Value) -> str needs { Native } fails { Error } {
+    let ids = field(a,"ids")
+    let owner = canonical(text(a,"expected_project"))?
+    if owner=="" { fail Error { message: "expected_project must be a valid non-empty project name" } }
+    if !ids.is_array() || ids.len()<2 { fail Error { message: "consolidate needs at least two source observations" } }
+    let list = [ids.encode()]
+    if one(db,"SELECT 1 FROM json_each(?) WHERE type!='integer' OR value<1 LIMIT 1",list)? != "" { fail Error { message: "invalid observation id" } }
+    if one(db,"SELECT 1 FROM json_each(?) GROUP BY value HAVING count(*)>1 LIMIT 1",list)? != "" {
+        fail Error { message: "consolidate source list contains duplicate ids" }
+    }
+    let where_clause = "o.id IN (SELECT value FROM json_each(?)) AND o.deleted_at IS NULL"
+    let sources = rows(db,"SELECT $OBS FROM observations o WHERE $where_clause ORDER BY created_at DESC,id DESC",list)?
+    if sources.len()!=ids.len() { fail Error { message: "consolidate source missing or already deleted" } }
+    let newest = parse(sources[0])?
+    let project = canonical(text(newest,"project"))?
+    let titles = Vec<str>.new()
+    let contents = Vec<str>.new()
+    let links = Vec<str>.new()
+    let footer = "\n\n## consolidated_from\n"
+    for row in sources {
+        let o = parse(row)?
+        if canonical(text(o,"project"))? != project { fail Error { message: "consolidate sources span multiple projects" } }
+        let sync = text(o,"sync_id")
+        titles.push(text(o,"title"))
+        contents.push(text(o,"content"))
+        links.push(sync.clone())
+        footer.push("- $sync\n")
+    }
+    if project != owner { fail Error { message: "expected_project does not match observation owner" } }
+    for body in contents {
+        if cycle(body,links) { fail Error { message: "consolidate provenance cycle detected" } }
+    }
+    let title = text(a,"title")
+    if title=="" { title = std.text.join(titles," · ") }
+    let base = text(a,"content")
+    if base=="" { base = std.text.join(contents,"\n\n") }
+    let end = base.len()
+    loop { if end==0 || base.byte(end-1)!=10 { break }; end -= 1 }
+    let body = "${base[0..end]}$footer"
+    let typ = text(a,"type")
+    if typ=="" { typ = text(newest,"type") }
+    let sid = text(newest,"session_id")
+    let area = normalize_scope(text(newest,"scope"))
+    let key = topic(text(a,"topic_key"))
+    let survivor = one(db,"SELECT json_object('SessionID',?,'Title',?,'Content',?,'Type',?,'Scope',?,'Project',?,'TopicKey',?)",
+        [sid.clone(),title.clone(),body.clone(),typ.clone(),area.clone(),project.clone(),key.clone()])?
+    let ordered = rows(db,"SELECT json_set($OBS,'$.pinned',json(iif(pinned,'true','false'))) FROM observations o WHERE $where_clause ORDER BY id",list)?
+    let payload = go_json("{\"Version\":\"consolidate:v2\",\"Sources\":${array(ordered)},\"Survivor\":$survivor}")
+    let fp = std.enc.hex_str(std.crypto.sha256(payload))
+    if field(a,"confirm").encode() != "true" { return "{\"survivor\":$survivor,\"fingerprint\":\"$fp\"}" }
+    if text(a,"fingerprint") != fp { fail Error { message: "consolidate sources changed since plan; re-plan required" } }
+    let hash = digest(body)
+    let id = one(db,r#"INSERT INTO observations(sync_id,session_id,type,title,content,tool_name,project,scope,topic_key,normalized_hash,last_seen_at)
+        VALUES('obs-'||lower(hex(randomblob(8))),?,?,?,?,'mem_consolidate',?,?,nullif(?,''),?,datetime('now')) RETURNING id"#,
+        [sid,typ,title,body,project,area,key,hash])?
+    let _ = one(db,"UPDATE observations SET deleted_at=$NOW,updated_at=$NOW,superseded_by_sync_id=(SELECT sync_id FROM observations WHERE id=?) WHERE id IN (SELECT value FROM json_each(?))",[id.clone(),ids.encode()])?
+    record(db,"SELECT $OBS FROM observations o WHERE id=?",id)?
+}

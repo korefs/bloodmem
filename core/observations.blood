@@ -1,0 +1,139 @@
+namespace bloodmem
+
+priv const NOW: str = "strftime('%Y-%m-%d %H:%M:%f000000','now')"
+priv const REVIEW: str = r#"CASE
+    WHEN type IN ('decision','discovery','pattern') THEN datetime('now','+6 months')
+    WHEN type IN ('policy','architecture','bugfix') THEN datetime('now','+12 months')
+    WHEN type IN ('preference','config') THEN datetime('now','+3 months') END"#
+
+priv fn snapshot(db: u64, id: str) needs { Native } fails { Error } {
+    let _ = one(db,r#"INSERT INTO observation_versions(observation_id,title,content,version,created_at)
+        SELECT id,title,content,(SELECT coalesce(max(version),0)+1 FROM observation_versions WHERE observation_id=?1),
+            datetime('now') FROM observations WHERE id=?1"#,[id.clone()])?
+}
+
+priv fn save(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let title = redact(text(a,"title"))
+    let content = stored(text(a,"content"))
+    if title == "" { fail Error { message: "observation title is required" } }
+    if content == "" { fail Error { message: "observation content is required" } }
+    let sid = text(a,"session_id")
+    let typ = text(a,"type")
+    let tool = text(a,"tool_name")
+    let area = normalize_scope(text(a,"scope"))
+    let key = topic(text(a,"topic_key"))
+    let org = text(a,"org")
+    let hash = digest(content)
+    let op = text(a,"operation_id")
+    let fp = ""
+    if op != "" {
+        fp = fingerprint([sid.clone(),typ.clone(),title.clone(),content.clone(),tool.clone(),project.clone(),area.clone(),key.clone()])
+        let existing = one(db,"SELECT fingerprint FROM observation_save_operations WHERE operation_id=?",[op.clone()])?
+        if existing != "" {
+            if existing != fp { fail Error { message: "observation operation id conflicts with a different payload" } }
+            let prior = one(db,"SELECT o.id FROM observations o JOIN observation_save_operations a ON a.observation_id=o.id WHERE a.operation_id=? AND o.deleted_at IS NULL",[op.clone()])?
+            if prior == "" { fail Error { message: "observation operation id is outside the replay horizon" } }
+            return prior
+        }
+    }
+    let owner = resolve(db,sid,project)?
+    let id = ""
+    if key != "" {
+        id = one(db,r#"SELECT id FROM observations WHERE topic_key=? AND ifnull(project,'')=?
+            AND scope=? AND ifnull(org,'')=? AND deleted_at IS NULL
+            ORDER BY datetime(updated_at) DESC,datetime(created_at) DESC LIMIT 1"#,[key.clone(),owner.clone(),area.clone(),org.clone()])?
+    }
+    if id != "" {
+        snapshot(db,id)?
+        let _ = one(db,"UPDATE observations SET session_id=?,type=?,title=?,content=?,tool_name=nullif(?,''),org=nullif(?,''),topic_key=?,normalized_hash=?,revision_count=revision_count+1,last_seen_at=datetime('now'),updated_at=$NOW WHERE id=?",
+            [sid,typ,title,content,tool,org,key,hash,id.clone()])?
+    } else {
+        id = one(db,r#"SELECT id FROM observations WHERE normalized_hash=? AND ifnull(project,'')=?
+            AND scope=? AND ifnull(org,'')=? AND type=? AND title=? AND deleted_at IS NULL
+            AND datetime(created_at)>=datetime('now','-15 minutes') ORDER BY created_at DESC LIMIT 1"#,
+            [hash.clone(),owner.clone(),area.clone(),org.clone(),typ.clone(),title.clone()])?
+        if id != "" {
+            let _ = one(db,"UPDATE observations SET duplicate_count=duplicate_count+1,last_seen_at=datetime('now'),updated_at=$NOW WHERE id=?",[id.clone()])?
+        } else {
+            id = one(db,r#"INSERT INTO observations(sync_id,session_id,type,title,content,tool_name,project,scope,org,topic_key,normalized_hash,last_seen_at)
+                VALUES('obs-'||lower(hex(randomblob(8))),?,?,?,?,nullif(?,''),?,?,nullif(?,''),nullif(?,''),?,datetime('now')) RETURNING id"#,
+                [sid,typ,title,content,tool,owner,area,org,key,hash])?
+            capture(db,"observation",id,a)?
+            let _ = one(db,"UPDATE observations SET review_after=$REVIEW WHERE id=? AND ($REVIEW) IS NOT NULL",[id.clone()])?
+        }
+    }
+    if op != "" {
+        let _ = one(db,"INSERT INTO observation_save_operations(operation_id,fingerprint,observation_id) VALUES(?,?,?)",[op,fp,id.clone()])?
+    }
+    id
+}
+
+priv fn replace_content(body: str, find: str, replacement: str) -> str fails { Error } {
+    if find.len() > 50000 || replacement.len() > 50000 { fail Error { message: "find and replace inputs exceed maximum observation length" } }
+    let tail = if body.ends_with(MARKER) { MARKER } else { "" }
+    let prefix = body[0..body.len()-tail.len()].clone()
+    if find == "" || !prefix.contains(find) { return body.clone() }
+    if prefix.len() > 50000 { fail Error { message: "cannot partially replace oversized legacy observation" } }
+    if replacement.len() > find.len() && prefix.split(find).len()-1 > (50000-prefix.len())/(replacement.len()-find.len()) {
+        fail Error { message: "replacement result exceeds maximum observation length" }
+    }
+    let result = redact(prefix.replace(find,replacement))
+    if result == "" { fail Error { message: "observation content is required" } }
+    if result.len() > 50000 { fail Error { message: "replacement result exceeds maximum observation length" } }
+    "$result$tail"
+}
+
+priv fn edit(db: u64, id: str, a: std.json.Value, old: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let title = text(old,"title")
+    let body = text(old,"content")
+    let typ = text(old,"type")
+    let area = text(old,"scope")
+    let key = text(old,"topic_key")
+    if a.len()==2 { fail Error { message: "no update fields" } }
+    let partial = !field(a,"find").is_null()
+    if partial != !field(a,"replace").is_null() { fail Error { message: "find and replace must be provided together" } }
+    if partial && !field(a,"content").is_null() { fail Error { message: "find and replace cannot be combined with content" } }
+    if !field(a,"type").is_null() { typ = text(a,"type") }
+    if !field(a,"title").is_null() { title = redact(text(a,"title")) }
+    if !field(a,"content").is_null() { body = stored(text(a,"content")) }
+    if title == "" { fail Error { message: "observation title is required" } }
+    if body == "" { fail Error { message: "observation content is required" } }
+    if partial {
+        body = replace_content(body,text(a,"find"),text(a,"replace"))?
+        if body == text(old,"content") && field(a,"type").is_null() && field(a,"title").is_null()
+            && field(a,"project").is_null() && field(a,"scope").is_null() && field(a,"topic_key").is_null() { return old.encode() }
+    }
+    if !field(a,"project").is_null() && project != text(old,"project") { fail Error { message: "observation project cannot be reassigned" } }
+    if !field(a,"scope").is_null() { area = normalize_scope(text(a,"scope")) }
+    if !field(a,"topic_key").is_null() { key = topic(text(a,"topic_key")) }
+    if title != text(old,"title") || body != text(old,"content") { snapshot(db,id)? }
+    let hash = digest(body)
+    let _ = one(db,"UPDATE observations SET type=?,title=?,content=?,scope=?,topic_key=nullif(?,''),normalized_hash=?,revision_count=revision_count+1,updated_at=$NOW WHERE id=?",
+        [typ,title,body,area,key,hash,id.clone()])?
+    record(db,"SELECT $OBS FROM observations o WHERE id=?",id)?
+}
+
+priv fn mutate(db: u64, tool: str, id: str, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let hard = tool == "mem_delete" && field(a,"hard_delete").encode() == "true"
+    let raw = one(db,"SELECT $OBS FROM observations o WHERE id=? AND (deleted_at IS NULL OR ?='true')",[id.clone(),"$hard"])?
+    if raw == "" { fail Error { message: "observation not found" } }
+    let old = parse(raw)?
+    let expected = canonical(text(a,"expected_project"))?
+    if expected == "" || expected.contains("/") || expected.contains("\\") {
+        fail Error { message: "expected_project must be a valid non-empty project name" }
+    }
+    if expected != text(old,"project") { fail Error { message: "expected_project does not match observation owner" } }
+    if tool == "mem_update" { return edit(db,id,a,old,project)? }
+    if hard {
+        let _ = one(db,"INSERT OR REPLACE INTO sync_delete_tombstones(entity,entity_key,session_id,project,deleted_at,superseded_by_sync_id) SELECT 'observation',sync_id,session_id,project,$NOW,superseded_by_sync_id FROM observations WHERE id=?",[id.clone()])?
+        let _ = one(db,"DELETE FROM observations WHERE id=?",[id.clone()])?
+    } else if tool == "mem_delete" {
+        let _ = one(db,"UPDATE observations SET deleted_at=$NOW,updated_at=$NOW WHERE id=?",[id.clone()])?
+    } else if tool == "mem_review" {
+        let _ = one(db,"INSERT INTO review_clear_events(event_key,sync_id) SELECT 'review-clear-'||lower(hex(randomblob(8))),sync_id FROM observations WHERE id=? AND review_after IS NOT NULL AND ($REVIEW) IS NULL",[id.clone()])?
+        let _ = one(db,"UPDATE observations SET review_after=$REVIEW,updated_at=$NOW WHERE id=?",[id.clone()])?
+    } else {
+        let _ = one(db,"UPDATE observations SET pinned=? WHERE id=?",[if tool == "mem_pin" { "1" } else { "0" },id.clone()])?
+    }
+    "null"
+}

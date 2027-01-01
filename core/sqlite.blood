@@ -1,0 +1,112 @@
+namespace bloodmem
+
+@derive(Show)
+pub struct Error { message: str }
+
+// LP64 on Linux x86-64 and macOS arm64. The handles never escape this package. SQLite copies each
+// binding (SQLITE_TRANSIENT) before the Blood buffer leaves scope.
+pub extern service Native {
+    fn open(@ptr path: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+    fn discard(db: u64) -> i32 = "sqlite3_close_v2"
+    fn code(db: u64) -> i32 = "sqlite3_extended_errcode"
+    fn message(db: u64) -> std.ffi.CStr = "sqlite3_errmsg"
+    fn exec(db: u64, @ptr sql: [u8], cb: u64, data: u64, err: u64) -> i32 = "sqlite3_exec"
+    fn prepare(db: u64, @ptr sql: [u8], n: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: u64, i: i32, @ptr value: [u8], n: i32, destructor: u64) -> i32 = "sqlite3_bind_text"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn column(stmt: u64, i: i32) -> Option<std.ffi.CStr> = "sqlite3_column_text"
+    fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn nfc(@ptr value: [u8]) -> Option<std.ffi.CStr> = "utf8proc_NFC"
+    fn release(p: std.ffi.CStr) = "free"
+}
+
+priv fn cstring(s: str) -> Vec<u8> fails { Error } {
+    let v = std.bytes.of_str(s)
+    for b in v { if b == 0 { fail Error { message: "NUL in text" } } }
+    v.push(0)
+    v
+}
+
+priv fn check(db: u64, rc: i32) needs { Native } fails { Error } {
+    if rc != 0 && Native.code(db)==787 { fail Error { message: "constraint failed: FOREIGN KEY constraint failed (787)" } }
+    if rc != 0 { fail Error { message: Native.message(db).to_str() ?? "SQLite error" } }
+}
+
+priv fn script(db: u64, sql: str) needs { Native } fails { Error } {
+    check(db, Native.exec(db,cstring(sql)?,0,0,0))?
+}
+
+// Each query projects one non-null scalar or JSON object per row.
+priv fn rows(db: u64, sql: str, args: [str]) -> Vec<str> needs { Native } fails { Error } {
+    let stmt: u64 = 0
+    check(db, Native.prepare(db,cstring(sql)?,-1,mut stmt,0))?
+    if stmt==0 { fail Error { message: "empty SQL statement" } }
+    let result = try { read_rows(db,stmt,args)? } catch {
+        Error { message } => { let _ = Native.finish(stmt); fail Error { message } }
+    }
+    check(db,Native.finish(stmt))?
+    result
+}
+
+priv fn read_rows(db: u64, stmt: u64, args: [str]) -> Vec<str> needs { Native } fails { Error } {
+    let i: i32 = 1
+    for value in args {
+        check(db, Native.bind(stmt,i,cstring(value)?,-1,std.u64.MAX))?
+        i += 1
+    }
+    let result = Vec<str>.new()
+    loop {
+        let rc = Native.step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { check(db,rc)? }
+        if Native.column(stmt,0) is .Some(s) {
+            result.push(s.to_str() ?? fail Error { message: "invalid UTF-8" })
+        } else { fail Error { message: "unexpected SQL NULL" } }
+    }
+    result
+}
+
+priv fn one(db: u64, sql: str, args: [str]) -> str needs { Native } fails { Error } {
+    let r = rows(db,sql,args)?
+    if r.len() == 0 { "" } else { r[0].clone() }
+}
+
+pub fn call(path: str, tool: str, args: std.json.Value) -> str needs { Native } fails { Error } {
+    validate(tool,args)?
+    transaction(path,tool,args)?
+}
+
+priv fn transaction(path: str, tool: str, args: std.json.Value, work: Option<Job> = .None) -> str needs { Native } fails { Error } {
+    if path == "" || path == ":memory:" { fail Error { message: "persistent database path required" } }
+    let db: u64 = 0
+    // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW
+    let rc = Native.open(cstring(path)?,mut db,0x01000006,0)
+    if db == 0 { fail Error { message: "cannot open database" } }
+    // Keep the original error on unwind. close_v2 also handles a busy connection.
+    errdefer { let _ = Native.discard(db) }
+    check(db,rc)?
+    let result = run_transaction(db,tool,args,work)?
+    check(db,Native.close(db))?
+    result
+}
+
+priv fn run_transaction(db: u64, tool: str, args: std.json.Value, work: Option<Job>) -> str needs { Native } fails { Error } {
+    script(db,"PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")?
+    // Switching journal modes writes the header outside a transaction. Only
+    // do it on a fresh file or a recognized database. Legacy copies qualify
+    // on their first reopen after the migration commits.
+    let app = one(db,"PRAGMA application_id",[])?
+    let version = one(db,"PRAGMA user_version",[])?
+    if (app=="1112360269" && version=="1") || (app=="0" && version=="0" && one(db,"SELECT count(*) FROM sqlite_master",[])?=="0") {
+        let journal = one(db,"PRAGMA journal_mode=WAL",[])?
+        if journal!="wal" { fail Error { message: "WAL unavailable" } }
+        script(db,"PRAGMA journal_size_limit=67108864; PRAGMA synchronous=NORMAL")?
+    }
+    script(db,"BEGIN IMMEDIATE")?
+    errdefer { let _ = script(db, "ROLLBACK") ?? () }
+    migrate(db,tool == "migrate")?
+    let result = if work is .Some(action) { jobs(db,action,args)? } else { dispatch(db,tool,args)? }
+    script(db,"COMMIT")?
+    result
+}

@@ -1,0 +1,305 @@
+namespace bloodmem
+
+// Bloodmem local schema. See notices/storage-MIT.txt.
+priv const SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS capture_project_provenance (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    directory TEXT NOT NULL DEFAULT '',
+    raw_project TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (entity_kind, entity_id)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id         TEXT PRIMARY KEY,
+    project    TEXT NOT NULL,
+    ownership_mode TEXT,
+    directory  TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    ended_at   TEXT,
+    summary    TEXT,
+    runtime_lease_expires_at TEXT,
+    local_creation_project TEXT
+);
+CREATE TABLE IF NOT EXISTS observations (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    sync_id    TEXT,
+    session_id TEXT    NOT NULL,
+    type       TEXT    NOT NULL,
+    title      TEXT    NOT NULL,
+    content    TEXT    NOT NULL,
+    tool_name  TEXT,
+    project    TEXT,
+    scope      TEXT    NOT NULL DEFAULT 'project',
+    topic_key  TEXT,
+    normalized_hash TEXT,
+    revision_count INTEGER NOT NULL DEFAULT 1,
+    duplicate_count INTEGER NOT NULL DEFAULT 1,
+    last_seen_at TEXT,
+    pinned     BOOLEAN NOT NULL DEFAULT 0,
+    created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    deleted_at TEXT,
+    review_after TEXT,
+    superseded_by_sync_id TEXT,
+    expires_at TEXT,
+    embedding BLOB,
+    embedding_model TEXT,
+    embedding_created_at TEXT,
+    org TEXT,
+    FOREIGN KEY (session_id) REFERENCES sessions(id)
+);
+CREATE TABLE IF NOT EXISTS observation_versions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    observation_id INTEGER NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
+    title          TEXT,
+    content        TEXT NOT NULL,
+    version        INTEGER NOT NULL,
+    created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(observation_id, version)
+);
+CREATE TABLE IF NOT EXISTS user_prompts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    sync_id    TEXT,
+    source_inbox_id TEXT,
+    local_creation_session_id TEXT,
+    local_creation_inbox_id TEXT,
+    local_creation_project TEXT,
+    session_id TEXT    NOT NULL,
+    content    TEXT    NOT NULL,
+    project    TEXT,
+    created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES sessions(id)
+);
+CREATE TABLE IF NOT EXISTS prompt_tombstones (
+    sync_id    TEXT PRIMARY KEY,
+    source_inbox_id TEXT,
+    local_creation_session_id TEXT,
+    local_creation_inbox_id TEXT,
+    local_creation_project TEXT,
+    session_id TEXT,
+    project    TEXT,
+    deleted_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sync_delete_tombstones (
+    entity      TEXT NOT NULL,
+    entity_key  TEXT NOT NULL,
+    session_id  TEXT,
+    project     TEXT NOT NULL DEFAULT '',
+    deleted_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    hard_delete       BOOLEAN NOT NULL DEFAULT 1,
+    active                   BOOLEAN NOT NULL DEFAULT 1,
+    last_mutation_seq        INTEGER NOT NULL DEFAULT 0,
+    last_remote_mutation_seq INTEGER,
+    superseded_by_sync_id    TEXT,
+    PRIMARY KEY (entity, entity_key)
+);
+CREATE TABLE IF NOT EXISTS review_clear_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_key TEXT NOT NULL UNIQUE,
+    sync_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS observation_save_operations (
+    operation_id     TEXT    NOT NULL PRIMARY KEY,
+    fingerprint      TEXT    NOT NULL,
+    observation_id   INTEGER,
+    created_at       TEXT    NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (observation_id) REFERENCES observations(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project);
+CREATE INDEX IF NOT EXISTS idx_obs_session  ON observations(session_id);
+CREATE INDEX IF NOT EXISTS idx_obs_type     ON observations(type);
+CREATE INDEX IF NOT EXISTS idx_obs_project  ON observations(project);
+CREATE INDEX IF NOT EXISTS idx_obs_created  ON observations(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompts_session ON user_prompts(session_id);
+CREATE INDEX IF NOT EXISTS idx_prompts_project ON user_prompts(project);
+CREATE INDEX IF NOT EXISTS idx_prompts_created ON user_prompts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_scope ON observations(scope);
+CREATE INDEX IF NOT EXISTS idx_obs_sync_id ON observations(sync_id);
+CREATE INDEX IF NOT EXISTS idx_obs_project_lower ON observations(LOWER(project));
+CREATE INDEX IF NOT EXISTS idx_sessions_project_lower ON sessions(LOWER(project));
+CREATE INDEX IF NOT EXISTS idx_prompts_project_lower ON user_prompts(LOWER(project));
+CREATE INDEX IF NOT EXISTS idx_obs_topic ON observations(topic_key, project, scope, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_deleted ON observations(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_obs_dedupe ON observations(normalized_hash, project, scope, type, title, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompts_sync_id ON user_prompts(sync_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_source_inbox ON user_prompts(session_id, source_inbox_id) WHERE source_inbox_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_prompt_tombstones_project ON prompt_tombstones(project, deleted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompt_tombstones_inbox ON prompt_tombstones(session_id, source_inbox_id) WHERE source_inbox_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sync_delete_tombstones_project ON sync_delete_tombstones(project, deleted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_org ON observations(org);
+CREATE INDEX IF NOT EXISTS idx_obs_save_op_created
+    ON observation_save_operations(created_at);
+"#
+
+priv const FTS: str = r#"
+CREATE VIRTUAL TABLE observations_fts USING fts5(
+    title,
+    content,
+    tool_name,
+    type,
+    project,
+    topic_key,
+    tokenize='trigram remove_diacritics 1',
+    content='observations',
+    content_rowid='id'
+);
+CREATE VIRTUAL TABLE prompts_fts USING fts5(
+    content,
+    project,
+    tokenize='trigram remove_diacritics 1',
+    content='user_prompts',
+    content_rowid='id'
+);
+CREATE TRIGGER obs_fts_insert AFTER INSERT ON observations
+    WHEN new.deleted_at IS NULL BEGIN
+    INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key)
+    VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key);
+END;
+CREATE TRIGGER obs_fts_delete BEFORE DELETE ON observations
+    WHEN old.deleted_at IS NULL BEGIN
+    DELETE FROM observations_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER obs_fts_update BEFORE UPDATE ON observations
+    WHEN old.deleted_at IS NULL BEGIN
+    DELETE FROM observations_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER obs_fts_update_insert AFTER UPDATE ON observations
+    WHEN new.deleted_at IS NULL BEGIN
+    INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key)
+    VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key);
+END;
+CREATE TRIGGER prompt_fts_insert AFTER INSERT ON user_prompts BEGIN
+    INSERT INTO prompts_fts(rowid, content, project)
+    VALUES (new.id, new.content, new.project);
+END;
+CREATE TRIGGER prompt_fts_delete BEFORE DELETE ON user_prompts BEGIN
+    DELETE FROM prompts_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER prompt_fts_update BEFORE UPDATE ON user_prompts BEGIN
+    DELETE FROM prompts_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER prompt_fts_update_insert AFTER UPDATE ON user_prompts BEGIN
+    INSERT INTO prompts_fts(rowid, content, project)
+    VALUES (new.id, new.content, new.project);
+END;
+"#
+
+priv const DROP_FTS: str = r#"
+    DROP TRIGGER IF EXISTS obs_fts_insert;
+    DROP TRIGGER IF EXISTS obs_fts_update;
+    DROP TRIGGER IF EXISTS obs_fts_update_insert;
+    DROP TRIGGER IF EXISTS obs_fts_delete;
+    DROP TRIGGER IF EXISTS prompt_fts_insert;
+    DROP TRIGGER IF EXISTS prompt_fts_update;
+    DROP TRIGGER IF EXISTS prompt_fts_update_insert;
+    DROP TRIGGER IF EXISTS prompt_fts_delete;
+    DROP TABLE IF EXISTS observations_fts;
+    DROP TABLE IF EXISTS prompts_fts;
+"#
+
+// Compare the native catalog against the exact DDL we installed. A missing
+// BEFORE trigger can leave stale matches after an update or deletion.
+priv fn fts_current(db: u64) -> bool needs { Native } fails { Error } {
+    let definitions = rows(db,r#"SELECT sql FROM sqlite_master WHERE name IN (
+        'observations_fts','prompts_fts','obs_fts_insert','obs_fts_update','obs_fts_update_insert','obs_fts_delete',
+        'prompt_fts_insert','prompt_fts_update','prompt_fts_update_insert','prompt_fts_delete')"#,[])?
+    if definitions.len()!=10 { return false }
+    for ddl in definitions { if !FTS.contains("$ddl;") { return false } }
+    true
+}
+
+priv fn install_fts(db: u64) needs { Native } fails { Error } {
+    script(db,FTS)?
+    script(db,r#"
+        INSERT INTO observations_fts(rowid,title,content,tool_name,type,project,topic_key)
+            SELECT id,title,content,tool_name,type,project,topic_key FROM observations WHERE deleted_at IS NULL;
+        INSERT INTO prompts_fts(rowid,content,project) SELECT id,content,project FROM user_prompts;
+    "#)?
+}
+
+// BMEM. Require explicit migration for unmarked databases.
+priv fn migrate(db: u64, legacy: bool) needs { Native } fails { Error } {
+    let app = one(db,"PRAGMA application_id",[])?
+    let version = one(db,"PRAGMA user_version",[])?
+    if app == "1112360269" && version == "1" {
+        if !fts_current(db)? {
+            script(db,DROP_FTS)?
+            install_fts(db)?
+        }
+        return
+    }
+    if app != "0" || version != "0" { fail Error { message: "unsupported database or schema version" } }
+    let rebuild = false
+    if one(db,"SELECT count(*) FROM sqlite_master",[])? != "0" {
+        if !legacy { fail Error { message: "unmarked database: migrate only a disposable copy" } }
+        if one(db,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','observations')",[])? != "2" {
+            fail Error { message: "unrecognized legacy database" }
+        }
+        script(db,DROP_FTS)?
+        extend(db,"sessions",["ownership_mode TEXT","runtime_lease_expires_at TEXT","local_creation_project TEXT"])?
+        extend(db,"observations",["sync_id TEXT","scope TEXT NOT NULL DEFAULT 'project'","topic_key TEXT","normalized_hash TEXT",
+            "revision_count INTEGER NOT NULL DEFAULT 1","duplicate_count INTEGER NOT NULL DEFAULT 1","last_seen_at TEXT",
+            "updated_at TEXT","deleted_at TEXT","review_after TEXT","expires_at TEXT","embedding BLOB","embedding_model TEXT","embedding_created_at TEXT","org TEXT","pinned BOOLEAN NOT NULL DEFAULT 0","superseded_by_sync_id TEXT"])?
+        for table in ["user_prompts","prompt_tombstones"] {
+            extend(db,table,["source_inbox_id TEXT","local_creation_session_id TEXT","local_creation_inbox_id TEXT","local_creation_project TEXT"])?
+        }
+        script(db,r#"
+            UPDATE observations SET project=cast(project AS TEXT) WHERE typeof(project)='blob';
+            UPDATE sessions SET ownership_mode='shared' WHERE ownership_mode IS NULL
+                AND id NOT LIKE 'manual-save-%' AND ifnull(trim(project),'')<>'';
+            UPDATE observations SET scope=coalesce(nullif(scope,''),'project'),topic_key=nullif(topic_key,''),
+                revision_count=max(1,ifnull(revision_count,1)),duplicate_count=max(1,ifnull(duplicate_count,1)),
+                updated_at=coalesce(nullif(updated_at,''),created_at),
+                sync_id=coalesce(nullif(sync_id,''),'obs-'||lower(hex(randomblob(16))));
+        "#)?
+        for raw in rows(db,"SELECT json_array(id,project) FROM sessions WHERE ownership_mode IS NULL AND ifnull(trim(project),'')<>''",[])? {
+            let item = parse(raw)?
+            let id = (item.at(0) ?? std.json.Value.Null).as_str()
+            let owner = (item.at(1) ?? std.json.Value.Null).as_str()
+            if id is .Some(name) && owner is .Some(project) && name.starts_with("manual-save-")
+                && canonical(name[12..])? == canonical(project)? {
+                let _ = one(db,"UPDATE sessions SET ownership_mode='project_owned' WHERE id=?",[name.clone()])?
+            }
+        }
+        rebuild = one(db,"SELECT pk FROM pragma_table_info('observations') WHERE name='id'",[])? == "0"
+        if rebuild {
+            // migrateLegacyObservationsTable: keep only the first occurrence of an ID.
+            script(db,r#"
+                CREATE TEMP TABLE old_obs AS SELECT rowid AS original_row,* FROM observations;
+                DROP TABLE observations;
+            "#)?
+        }
+        extend(db,"user_prompts",["sync_id TEXT"])?
+    }
+    script(db,SCHEMA)?
+    if rebuild {
+        script(db,r#"
+            INSERT INTO observations(id,sync_id,session_id,type,title,content,tool_name,project,scope,topic_key,
+                normalized_hash,revision_count,duplicate_count,last_seen_at,created_at,updated_at,deleted_at)
+            SELECT CASE WHEN id IS NOT NULL AND row_number() OVER (PARTITION BY id ORDER BY original_row)=1
+                THEN cast(id AS INTEGER) END,
+                'obs-'||lower(hex(randomblob(16))),session_id,coalesce(nullif(type,''),'manual'),
+                coalesce(nullif(title,''),'Untitled observation'),coalesce(content,''),tool_name,project,
+                scope,topic_key,normalized_hash,revision_count,duplicate_count,last_seen_at,
+                coalesce(nullif(created_at,''),datetime('now')),coalesce(nullif(updated_at,''),datetime('now')),deleted_at
+            FROM old_obs ORDER BY original_row;
+            DROP TABLE old_obs;
+        "#)?
+    }
+    script(db,r#"
+        UPDATE user_prompts SET sync_id='prompt-'||lower(hex(randomblob(16))) WHERE ifnull(sync_id,'')='';
+        PRAGMA application_id=1112360269;
+        PRAGMA user_version=1;
+    "#)?
+    install_fts(db)?
+    if one(db,"SELECT count(*) FROM pragma_foreign_key_check",[])? != "0" { fail Error { message: "foreign key check failed" } }
+}
+
+priv fn extend(db: u64, table: str, fields: [str]) needs { Native } fails { Error } {
+    let columns = rows(db,"SELECT name FROM pragma_table_info(?)",[table.clone()])?
+    if columns.len() == 0 { return }
+    for field in fields {
+        if !columns.contains(field.split(" ")[0]) { script(db,"ALTER TABLE $table ADD COLUMN $field")? }
+    }
+}

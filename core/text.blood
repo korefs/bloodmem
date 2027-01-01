@@ -1,0 +1,96 @@
+namespace bloodmem
+
+priv fn nfc(s: str) -> str needs { Native } fails { Error } {
+    if Native.nfc(cstring(s)?) is .Some(p) {
+        defer Native.release(p)
+        return p.to_str() ?? fail Error { message: "invalid UTF-8" }
+    }
+    fail Error { message: "NFC normalization failed" }
+}
+
+pub fn canonical(name: str) -> str needs { Native } fails { Error } {
+    let v = nfc(std.text.lower(nfc(name)?).trim())?
+    loop {
+        if !v.contains("--") && !v.contains("__") { break }
+        v = v.replace("--","-").replace("__","_")
+    }
+    v
+}
+
+priv fn normalize_scope(s: str) -> str {
+    let v = std.text.lower(s.trim())
+    if v == "personal" || v == "global" { v } else { "project" }
+}
+
+priv fn topic(s: str) -> str {
+    let v = std.text.join(std.text.split_whitespace(std.text.lower(s)),"-")
+    if v.len() <= 120 { v } else { v[0..v.floor_char_boundary(120)].clone() }
+}
+
+priv fn digest(s: str) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.text.lower(std.text.join(std.text.split_whitespace(s)," "))))
+}
+
+priv fn fingerprint(fields: [str]) -> str {
+    let buf = std.bytes.Bytes.new()
+    for field in fields {
+        buf.push_u64_be(field.len())
+        buf.push_str(field)
+    }
+    "v1:${std.enc.hex_str(std.crypto.sha256(buf.view_of()))}"
+}
+
+// stripPrivateTags: nested spans merge. An unmatched outer opening
+// extends the next completed inner span back to that opening.
+priv fn redact(s: str) -> str {
+    let lower = std.text.ascii_lower_str(s)
+    let stack = Vec<u64>.new()
+    let starts = Vec<u64>.new()
+    let ends = Vec<u64>.new()
+    let first = s.len()
+    let pos: u64 = 0
+    loop {
+        let at = lower.find_from("<",pos) ?? s.len()
+        if at == s.len() { break }
+        pos = at+1
+        if lower[at..].starts_with("<private>") {
+            stack.push(at)
+            if first == s.len() { first = at }
+        } else if lower[at..].starts_with("</private>") && stack.len() > 0 {
+            let start = stack[stack.len()-1]
+            stack.truncate(stack.len()-1)
+            if first != s.len() { start = first }
+            first = s.len()
+            loop {
+                if ends.len() == 0 || ends[ends.len()-1] <= start { break }
+                if starts[starts.len()-1] < start { start = starts[starts.len()-1] }
+                starts.truncate(starts.len()-1)
+                ends.truncate(ends.len()-1)
+            }
+            starts.push(start)
+            ends.push(at+10)
+        }
+    }
+    let out = ""
+    pos = 0
+    for i in 0..starts.len() {
+        out.push(s[pos..starts[i]])
+        out.push("[REDACTED]")
+        pos = ends[i]
+    }
+    out.push(s[pos..])
+    out.trim()
+}
+
+priv const MARKER: str = "... [truncated]"
+priv fn stored(s: str) -> str {
+    let v = redact(s)
+    if v.len() <= 50000 { v } else { "${v[0..v.floor_char_boundary(50000)]}$MARKER" }
+}
+
+test "private_tags: nested mixed case" {
+    assert redact(" A<PRIVATE>1<private>秘密</private>3</private>B ") == "A[REDACTED]B"
+    assert redact("<private>a<private>b</private>ok") == "[REDACTED]ok"
+    assert digest("  ABC\n def") == digest("abc def")
+    assert topic("  AUTH/Token   Cache  ") == "auth/token-cache"
+}

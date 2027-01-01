@@ -1,0 +1,176 @@
+namespace bloodmem
+
+pub fn field(a: std.json.Value, key: str) -> std.json.Value {
+    a.get(key) ?? std.json.Value.Null
+}
+
+pub fn text(a: std.json.Value, key: str) -> str {
+    if field(a,key).as_str() is .Some(s) { s } else { "" }
+}
+
+priv fn parse(s: str) -> std.json.Value fails { Error } {
+    std.json.Value.parse(s) ?? fail Error { message: "invalid JSON" }
+}
+
+priv fn nullable_list(r: Vec<str>) -> str { if r.len()==0 { "null" } else { array(r) } }
+
+priv fn array(r: Vec<str>) -> str { "[${std.text.join(r,",")}]" }
+
+priv fn record(db: u64, query: str, id: str) -> str needs { Native } fails { Error } {
+    let v = one(db,query,[id.clone()])?
+    if v == "" { fail Error { message: "sql: no rows in result set" } }
+    v
+}
+
+priv const SESSION: str = r#"json_patch('{}',json_object('id',id,'project',ifnull(project,''),
+    'directory',directory,'ownership_mode',nullif(ownership_mode,''),'started_at',started_at,
+    'ended_at',ended_at,'summary',summary))"#
+
+priv const PROMPT: str = r#"json_patch('{}',json_object('id',p.id,'sync_id',ifnull(p.sync_id,''),
+    'session_id',p.session_id,'content',p.content,'project',nullif(p.project,''),'created_at',p.created_at))"#
+
+priv const OBS: str = r#"json_patch('{}',json_object('id',o.id,'sync_id',ifnull(o.sync_id,''),
+    'session_id',o.session_id,'type',o.type,'title',o.title,'content',o.content,'tool_name',o.tool_name,
+    'project',o.project,'scope',o.scope,'org',o.org,'topic_key',o.topic_key,
+    'revision_count',o.revision_count,'duplicate_count',o.duplicate_count,'last_seen_at',o.last_seen_at,
+    'review_after',o.review_after,'superseded_by_sync_id',o.superseded_by_sync_id,
+    'created_at',o.created_at,'updated_at',o.updated_at,'deleted_at',o.deleted_at))"#
+
+priv fn session(db: u64, tool: str, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let id = text(a,"id")
+    if id.trim() == "" { fail Error { message: "session id is required" } }
+    let old = one(db,"SELECT $SESSION FROM sessions WHERE id=?",[id.clone()])?
+    if tool == "mem_get_session" {
+        if old == "" { fail Error { message: "sql: no rows in result set" } }
+        return old
+    }
+    if tool == "mem_session_end" {
+        if old == "" { fail Error { message: "session not found: ${std.json.encode(id)}" } }
+        let _ = one(db,"UPDATE sessions SET ended_at=datetime('now'),summary=nullif(?,'') WHERE id=?",[text(a,"summary"),id.clone()])?
+        return "null"
+    }
+    if tool == "mem_delete_session" {
+        let quoted = std.json.encode(id)
+        if old == "" { fail Error { message: "session not found: $quoted" } }
+        let count = one(db,"SELECT count(*) FROM observations WHERE session_id=?",[id.clone()])?
+        if count != "0" { fail Error { message: "session still has observations: session $quoted has $count observation(s)" } }
+        for pid in rows(db,"SELECT id FROM user_prompts WHERE session_id=?",[id.clone()])? { delete_prompt(db,pid)? }
+        let _ = one(db,"INSERT OR REPLACE INTO sync_delete_tombstones(entity,entity_key,project) SELECT 'session',id,project FROM sessions WHERE id=?",[id.clone()])?
+        let _ = one(db,"DELETE FROM sessions WHERE id=?",[id.clone()])?
+        return "null"
+    }
+    let mode = if field(a,"ownership_mode").is_null() { "project_owned" } else { text(a,"ownership_mode") }
+    if mode != "shared" && mode != "project_owned" { fail Error { message: "invalid session ownership mode ${std.json.encode(mode)}" } }
+    if project == "" { fail Error { message: "project identity is required" } }
+    if old != "" {
+        let s = parse(old)?
+        let owner = canonical(text(s,"project"))?
+        if owner != "" && owner != project && (mode == "project_owned" || text(s,"ownership_mode") != "shared") { conflict(id,owner,project)? }
+        if !field(s,"ended_at").is_null() { fail Error { message: "session has already ended" } }
+    }
+    let _ = one(db,r#"INSERT INTO sessions(id,project,ownership_mode,directory,started_at,runtime_lease_expires_at,local_creation_project)
+        VALUES(?1,?2,?3,?4,strftime('%Y-%m-%d %H:%M:%f000000','now'),datetime('now','+30 minutes'),?2)
+        ON CONFLICT(id) DO UPDATE SET runtime_lease_expires_at=excluded.runtime_lease_expires_at,
+          project=CASE WHEN ifnull(trim(project),'')='' THEN excluded.project ELSE project END,
+          ownership_mode=coalesce(nullif(ownership_mode,''),excluded.ownership_mode),
+          directory=CASE WHEN trim(directory)='' THEN excluded.directory ELSE directory END"#,
+        [id.clone(),project.clone(),mode,text(a,"directory")])?
+    if old=="" { capture(db,"session",id,a)? }
+    "null"
+}
+
+priv fn conflict(id: str, owner: str, project: str) fails { Error } {
+    fail Error { message: "session ownership does not match write project: session ${std.json.encode(id)} belongs to ${std.json.encode(owner)}, not ${std.json.encode(project)}" }
+}
+
+priv fn resolve(db: u64, id: str, project: str) -> str needs { Native } fails { Error } {
+    let raw = one(db,"SELECT $SESSION FROM sessions WHERE id=?",[id.clone()])?
+    if raw=="" {
+        if project!="" { return project.clone() }
+        fail Error { message: "project identity is required: session ${std.json.encode(id)} does not exist, so the write has no project to inherit" }
+    }
+    let s = parse(raw)?
+    let owner = canonical(text(s,"project"))?
+    if project == "" {
+        if owner == "" { fail Error { message: "project identity is required" } }
+        return owner
+    }
+    if owner == "" {
+        if one(db,r#"SELECT 1 FROM (SELECT session_id,project FROM observations UNION ALL
+            SELECT session_id,project FROM user_prompts) WHERE session_id=? AND ifnull(project,'') NOT IN ('',?) LIMIT 1"#,[id.clone(),project.clone()])? != "" {
+            fail Error { message: "ambiguous session ownership" }
+        }
+        let _ = one(db,"UPDATE sessions SET project=? WHERE id=?",[project.clone(),id.clone()])?
+    } else if owner != project && text(s,"ownership_mode") != "shared" { conflict(id,owner,project)? }
+    project.clone()
+}
+
+priv fn prompt(db: u64, a: std.json.Value, project: str) -> str needs { Native } fails { Error } {
+    let body = stored(text(a,"content"))
+    if body == "" { fail Error { message: "prompt content is required" } }
+    let id = text(a,"session_id")
+    let owner = resolve(db,id,project)?
+    let inbox = text(a,"source_inbox_id")
+    if inbox != "" {
+        let key = [id.clone(),inbox.clone()]
+        if one(db,"SELECT 1 FROM prompt_tombstones WHERE session_id=? AND source_inbox_id=? LIMIT 1",key)? != "" {
+            fail Error { message: "prompt inbox identity was deleted" }
+        }
+        let prev = one(db,"SELECT id FROM user_prompts WHERE session_id=? AND source_inbox_id=?",key)?
+        if prev != "" { return prev }
+    }
+    let pid = one(db,r#"INSERT INTO user_prompts(sync_id,session_id,content,project,source_inbox_id,
+        local_creation_session_id,local_creation_inbox_id,local_creation_project)
+        VALUES('prompt-'||lower(hex(randomblob(8))),?1,?2,?3,nullif(?4,''),
+        iif(?4='',NULL,?1),nullif(?4,''),iif(?4='',NULL,?3)) RETURNING id"#,[id,body,owner,inbox])?
+    capture(db,"prompt",pid,a)?
+    pid
+}
+
+priv fn delete_prompt(db: u64, id: str) needs { Native } fails { Error } {
+    let _ = one(db,r#"INSERT INTO prompt_tombstones(sync_id,session_id,project,source_inbox_id,
+        local_creation_session_id,local_creation_inbox_id,local_creation_project)
+        SELECT sync_id,session_id,project,source_inbox_id,local_creation_session_id,local_creation_inbox_id,local_creation_project
+        FROM user_prompts WHERE id=?"#,[id.clone()])?
+    if one(db,"DELETE FROM user_prompts WHERE id=? RETURNING id",[id.clone()])? == "" {
+        fail Error { message: "prompt not found: prompt #$id" }
+    }
+}
+
+priv fn dispatch(db: u64, tool: str, a: std.json.Value) -> str needs { Native } fails { Error } {
+    validate_provenance(field(a,"project_provenance"))?
+    let project = canonical(text(a,"project"))?
+    if project.contains("/") || project.contains("\\") { fail Error { message: "project must be a name, not a path" } }
+    let id = field(a,"id").encode()
+    match tool {
+        "mem_provenance" => provenance(db,a)?,
+        "migrate" => "null",
+        "mem_consolidate" => consolidate(db,a)?,
+        "mem_stats" => stats(db,project)?,
+        "mem_recent" | "mem_recent_prompts" | "mem_needs_review" => recent(db,tool,a,project)?,
+        "mem_timeline" => timeline(db,a,project)?,
+        "mem_prompt_source" => prompt_source(db,text(a,"sync_id"))?,
+        "mem_export" => export_data(db,project)?,
+        "mem_import" => import_data(db,field(a,"data"))?,
+        "mem_session_start" | "mem_session_end" | "mem_get_session" | "mem_delete_session" => session(db,tool,a,project)?,
+        "mem_search" | "mem_search_prompts" => search(db,a,project,tool == "mem_search_prompts")?,
+        "mem_save" => save(db,a,project)?,
+        "mem_update" | "mem_delete" | "mem_pin" | "mem_unpin" | "mem_review" => mutate(db,tool,id,a,project)?,
+        "mem_save_prompt" => prompt(db,a,project)?,
+        "mem_delete_prompt" => { delete_prompt(db,id)?; "null" },
+        "mem_get_by_sync_id" => record(db,"SELECT $OBS FROM observations o WHERE sync_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",text(a,"sync_id"))?,
+        "mem_get_observation" => record(db,"SELECT $OBS FROM observations o WHERE o.id=? AND o.deleted_at IS NULL",id)?,
+        "mem_versions" => nullable_list(rows(db,"SELECT json_object('id',id,'observation_id',observation_id,'title',ifnull(title,''),'content',content,'version',version,'created_at',created_at) FROM observation_versions WHERE observation_id=? ORDER BY version",[id])?),
+        _ => fail Error { message: "unknown tool: $tool" },
+    }
+}
+
+priv fn stats(db: u64, project: str) -> str needs { Native } fails { Error } {
+    one(db,r#"SELECT json_object(
+        'total_sessions',(SELECT count(*) FROM sessions WHERE ?1='' OR lower(project)=?1),
+        'total_observations',(SELECT count(*) FROM observations WHERE deleted_at IS NULL AND (?1='' OR lower(project)=?1)),
+        'total_prompts',(SELECT count(*) FROM user_prompts WHERE ?1='' OR lower(project)=?1),
+        'projects',json(nullif((SELECT json_group_array(project) FROM (SELECT project FROM observations
+        WHERE deleted_at IS NULL AND project IS NOT NULL AND (?1='' OR lower(project)=?1)
+        GROUP BY project ORDER BY max(created_at) DESC)),'[]')))"#,[project.clone()])?
+}

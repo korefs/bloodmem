@@ -1,0 +1,6 @@
+Package {
+    name: "cli"
+    ffi: Ffi { symbols: ["umask"] }
+    entry: "cli.main"
+    deps: [Dep { name: "bloodmem", allow_ffi: true }]
+}

@@ -1,0 +1,90 @@
+namespace bloodmem
+
+// One catalog drives MCP discovery and argument validation at both entry points.
+priv struct Tool { name: str, description: str, required: str, optional: str = "" }
+
+priv fn catalog() -> Vec<Tool> {
+    let list = Vec<Tool>.new()
+    list.push(Tool {name:"mem_provenance",description:"Read local capture evidence by kind (session, observation, prompt) and string id.",required:"entity_kind entity_id"})
+    list.push(Tool {name:"mem_current_project",description:"Identify the project for this working directory.",required:"",optional:"project"})
+    list.push(Tool {name:"mem_session_start",description:"Register a session for an explicit project. Default ownership is project_owned.",required:"id project",optional:"directory ownership_mode project_provenance"})
+    list.push(Tool {name:"mem_get_session",description:"Read a session by its string id.",required:"id"})
+    list.push(Tool {name:"mem_session_end",description:"Close a session.",required:"id",optional:"summary"})
+    list.push(Tool {name:"mem_delete_session",description:"Delete a session and prompts only if no observations remain.",required:"id"})
+    list.push(Tool {name:"mem_save",description:"Save an observation in a registered session. topic_key updates an existing subject.",required:"session_id title content",optional:"type project scope org topic_key tool_name operation_id project_provenance"})
+    list.push(Tool {name:"mem_get_by_sync_id",description:"Resolve a live observation reference by sync_id.",required:"sync_id"})
+    list.push(Tool {name:"mem_get_observation",description:"Read a live observation by numeric id.",required:"id"})
+    list.push(Tool {name:"mem_search",description:"Search observations. Omitting project searches all projects. match_mode accepts all or any.",required:"query",optional:"project type scope org match_mode limit"})
+    list.push(Tool {name:"mem_versions",description:"Read immutable snapshots oldest first, including after soft deletion.",required:"id"})
+    list.push(Tool {name:"mem_update",description:"Edit a record or replace all literal matches using find and replace.",required:"id expected_project",optional:"title type content find replace scope project topic_key"})
+    list.push(Tool {name:"mem_delete",description:"Soft delete by default. hard_delete permanently removes the record and history.",required:"id expected_project",optional:"hard_delete"})
+    list.push(Tool {name:"mem_pin",description:"Pin an observation.",required:"id expected_project"})
+    list.push(Tool {name:"mem_unpin",description:"Remove a pin.",required:"id expected_project"})
+    list.push(Tool {name:"mem_review",description:"Reset the review date for an observation.",required:"id expected_project"})
+    list.push(Tool {name:"mem_consolidate",description:"Preview merged sources. Confirm with the returned fingerprint to replace sources.",required:"ids expected_project",optional:"confirm fingerprint title content type topic_key"})
+    list.push(Tool {name:"mem_save_prompt",description:"Save a prompt with optional inbox identity.",required:"session_id content",optional:"project source_inbox_id project_provenance"})
+    list.push(Tool {name:"mem_search_prompts",description:"Search stored prompts.",required:"query",optional:"project limit"})
+    list.push(Tool {name:"mem_delete_prompt",description:"Permanently delete a prompt and retain its deletion identity.",required:"id"})
+    list.push(Tool {name:"mem_recent",description:"Recent live observations.",required:"",optional:"project scope limit"})
+    list.push(Tool {name:"mem_recent_prompts",description:"Recent prompts.",required:"",optional:"project limit"})
+    list.push(Tool {name:"mem_needs_review",description:"Observations due for review.",required:"",optional:"project limit"})
+    list.push(Tool {name:"mem_prompt_source",description:"Preview an exact live or deleted prompt source.",required:"sync_id"})
+    list.push(Tool {name:"mem_timeline",description:"Read neighboring observations from the same session.",required:"observation_id",optional:"project before after"})
+    list.push(Tool {name:"mem_stats",description:"Count sessions, live observations and prompts.",required:"",optional:"project"})
+    list.push(Tool {name:"mem_export",description:"Export a local backup, including soft deleted records.",required:"",optional:"project"})
+    list.push(Tool {name:"mem_import",description:"Merge a Bloodmem local backup atomically.",required:"data"})
+    list
+}
+
+priv fn argument_type(tool: str, key: str) -> str {
+    if key=="id" && !tool.contains("session") { return "integer" }
+    match key {
+        "limit" | "observation_id" | "before" | "after" => "integer",
+        "confirm" | "hard_delete" => "boolean",
+        "ids" => "array",
+        "data" | "project_provenance" => "object",
+        _ => "string",
+    }
+}
+
+pub fn tools() -> str {
+    let items = Vec<str>.new()
+    for t in catalog() {
+        let properties = Vec<str>.new()
+        for key in std.text.split_whitespace("${t.required} ${t.optional}") {
+            let kind = argument_type(t.name,key)
+            let extra = if kind=="array" { ",\"items\":{\"type\":\"integer\"}" } else { "" }
+            properties.push("\"$key\":{\"type\":\"$kind\"$extra}")
+        }
+        let required = std.json.encode(std.text.split_whitespace(t.required))
+        let schema = "{\"type\":\"object\",\"properties\":{${std.text.join(properties,",")}},\"required\":$required,\"additionalProperties\":false}"
+        items.push("{\"name\":\"${t.name}\",\"description\":${std.json.encode(t.description)},\"inputSchema\":$schema}")
+    }
+    array(items)
+}
+
+pub fn validate(tool: str, a: std.json.Value) fails { Error } {
+    if !a.is_object() { fail Error { message: "arguments must be an object" } }
+    if tool=="migrate" && a.len()==0 { return }
+    for t in catalog() {
+        if t.name!=tool { continue }
+        let required = std.text.split_whitespace(t.required)
+        let count: u64 = 0
+        for key in std.text.split_whitespace("${t.required} ${t.optional}") {
+            if a.get_view(key) is .Some(v) {
+                let ok = match argument_type(tool,key) {
+                    "integer" => v.as_i64() is .Some(_),
+                    "array" => v.is_array(),
+                    "boolean" => v.is_bool(),
+                    "object" => v.is_object(),
+                    _ => v.is_str(),
+                }
+                if !ok { fail Error { message: "invalid argument: $key" } }
+                count += 1
+            } else if required.contains(key) { fail Error { message: "missing argument: $key" } }
+        }
+        if count!=a.len() { fail Error { message: "unknown or duplicate argument" } }
+        return
+    }
+    fail Error { message: "unknown tool: $tool" }
+}
