@@ -1,0 +1,50 @@
+namespace cli
+
+// The OpenCode plugin API loads JS modules. Only adapt events and stdio here.
+priv fn plugin(exe: str, target: str) -> str {
+    let js = "// Managed by bloodmem\nconst bin = ${quote(exe)}, target = ${quote(target)};\n"
+    js.push(r#"import { spawn } from "node:child_process";
+export default { id: "bloodmem", async setup({location,mcp,session,tool}) {
+  const directory = location.directory;
+  const notes = new Map();
+  const hook = (hook_event_name,session_id,fields={}) => new Promise(resolve => {
+    const child = spawn(bin,["hook","--bloodmem","opencode",target],{stdio:["pipe","pipe","ignore"],timeout:15000});
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => out += chunk);
+    child.on("error", () => resolve(""));
+    child.stdin.on("error", () => {});
+    child.on("close", () => {
+      try { resolve(JSON.parse(out).hookSpecificOutput.additionalContext) }
+      catch { resolve("") }
+    });
+    child.stdin.end(JSON.stringify({hook_event_name,session_id,cwd:directory,...fields}));
+  });
+  const text = msg => (msg?.content ?? []).filter(p=>p.type==="text").map(p=>p.text).join("\n");
+  await mcp.transform(editor => {
+    if (!editor.get("bloodmem")) editor.set("bloodmem",{type:"local",command:[bin,"bridge",target],protocol:"legacy"});
+  });
+  await session.hook("context", async ({sessionID, messages, system}) => {
+    const prompt = text(messages.findLast(m=>m.role==="user"));
+    if (notes.get(sessionID)?.prompt !== prompt) {
+      const context = await hook("UserPromptSubmit",sessionID,{prompt});
+      notes.set(sessionID,{prompt,context});
+    }
+    const content = notes.get(sessionID)?.context;
+    if (content) system.push({type:"text",text:content});
+  });
+  await tool.hook("execute.after", async ({sessionID,tool,input,status}) => {
+    if (status==="completed" && ["edit","write","apply_patch"].includes(tool))
+      await hook("PostToolUse",sessionID,{tool_name:tool,tool_input:{filePath:input?.filePath}});
+  });
+  await session.hook("experimental.idle", async ({sessionID}) => {
+    notes.delete(sessionID);
+    const messages = await session.context({sessionID});
+    const last = messages.findLast(m=>m.type==="assistant" || m.type==="user");
+    if (last?.type==="assistant" && !last.error)
+      await hook("Stop",sessionID,{last_assistant_message:text(last)});
+  });
+}};
+"#)
+    js
+}

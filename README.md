@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://korefs.github.io/bloodmem/">Website</a> ·
+  <a href="#automatic-memory">Automatic memory</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#your-first-session">First session</a> ·
   <a href="#connect-an-agent-over-mcp">MCP</a> ·
@@ -29,6 +30,59 @@ Bloodmem stores decisions, discoveries, fixes, and prompts in SQLite. When a ses
 For example, save your café menu's caching policy under `cache/menu`. When the policy changes, save the new decision with the same key. Search returns the current decision, and the version history keeps the previous one.
 
 Use Bloodmem from the terminal, connect an MCP client, or embed the [Blood package](core/) in another application. The same Blood code handles search and memory rules everywhere. Search runs alongside the database without a language model or embedding service.
+
+## Automatic memory
+
+After [installing the build dependencies](#installation), run `make install` from this checkout. It installs the native Blood executable in `~/.local/bin`. Add that directory to your PATH. Run the same command to update the binary.
+
+Choose your harness or run `bloodmem install` for a prompt.
+
+| Harness | Install |
+|---|---|
+| T3 Code | `bloodmem install --ide t3code` |
+| Claude Code | `bloodmem install --ide claude-code` |
+| Codex | `bloodmem install --ide codex` |
+| OpenCode 2.7 | `bloodmem install --ide opencode` |
+| All detected harnesses | `bloodmem install --all` |
+
+Restart your harness, review any hook trust prompts, then open a new thread. Try saying **“Remember to use JACARANDA-47 on receipts.”** In a second thread in the same project, ask which code to put on receipts. You can switch harnesses between threads.
+
+The default database is `~/.local/share/bloodmem/memory.db`. Set `BLOODMEM_HOME` to another absolute directory before installing to separate data. All clients using the same database can access every project. Automatic recall filters by the [resolved project name](#projects-and-sessions). Set `BLOODMEM_PROJECT` in the harness environment to distinguish repositories with the same name.
+
+### What gets installed
+
+- **Codex and Claude Code** get a user-level MCP registration and command hooks. The installer backs up existing files on first change as `*.bloodmem.bak`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`.
+- **T3 Code** uses the Codex and Claude Code provider homes on the machine running the T3 server. Open T3 once before installing. Bloodmem reads `$T3CODE_HOME/userdata/settings.json` (default `~/.t3/userdata/settings.json`) and discovers configured instances and existing default homes. It leaves T3 settings untouched. Standalone CLIs sharing those homes share the hooks and their removal.
+- **OpenCode v2** loads a generated `plugins/bloodmem.js` adapter from its configuration directory. The adapter registers MCP and forwards events to Blood. The installer leaves JSONC configuration untouched. An existing MCP server named `bloodmem` takes precedence in OpenCode.
+
+```sh
+bloodmem install --ide t3code --dry-run
+bloodmem status
+bloodmem doctor
+bloodmem uninstall --ide t3code
+```
+
+`status` checks registration files. `doctor` also queries storage. Neither can verify that a running client trusts hooks. Use `bloodmem uninstall --all` to remove managed registrations and hooks from detected homes. Uninstall keeps memory and backups.
+
+### Capture and recall
+
+The [Blood hooks](cli/memory.blood) retrieve up to four project notes on startup or before a prompt. They use search terms from the prompt, with recent observations as a fallback. They automatically record short explicit preferences in English and Portuguese, filenames from supported edit events, and excerpts from final assistant replies. Only events delivered by the host are available. OpenCode uses the session context and idle callbacks. Codex and Claude Code use session, prompt, tool and stop events.
+
+Default extraction runs locally with no model or API key. To let a model select facts, set `BLOODMEM_MODEL_URL` to a Chat Completions endpoint, `BLOODMEM_MODEL` to the model name and optionally `BLOODMEM_MODEL_TOKEN` in the harness environment. HTTPS and loopback HTTP are supported. The model receives up to 24,000 bytes of the final reply. Bloodmem accepts up to three verbatim quotes. Alternatively, `BLOODMEM_EXTRACTOR` takes precedence and names a trusted absolute executable that reads the reply on stdin and writes a short summary on stdout. Empty output skips saving. Extraction runs synchronously and can add latency.
+
+> [!IMPORTANT]
+> Review the destination before enabling automatic memory. A remote model or database sends data off the machine and may incur charges. The hooks skip private tags and common credential patterns, but filtering cannot detect every secret. Avoid sensitive projects and protect configuration backups. The installer does not upload existing local memory.
+
+### Automatic memory with a remote Bloodmem
+
+After [deploying the Worker](#deploy-to-cloudflare), make `BLOODMEM_TOKEN` available to both the installer and the harness, including the T3 server if applicable. Use your own URL.
+
+```sh
+bloodmem install --ide t3code --remote https://bloodmem.YOUR-SUBDOMAIN.workers.dev/mcp
+bloodmem doctor --remote https://bloodmem.YOUR-SUBDOMAIN.workers.dev/mcp
+```
+
+The local Blood bridge routes tool calls and hooks to the same remote store. It uses `/usr/bin/curl` for HTTPS with the credential supplied over stdin. Installation checks the endpoint first. A matching pre-existing Codex URL using `bearer_token_env_var = "BLOODMEM_TOKEN"` is reused and left in place on uninstall. Rename conflicting unmanaged registrations before switching stores. To connect just the tools without automatic capture, use the direct HTTP or stdio configuration below.
 
 ## Deploy to Cloudflare
 
@@ -179,7 +233,7 @@ The client starts Bloodmem as a subprocess and communicates over stdin and stdou
 }
 ```
 
-Once connected, ask the agent to identify the project, start a session with a fresh ID, and search for the topic before recording another decision. **The agent must call the tools to save data.** The MCP server does not capture conversations automatically.
+Once connected, ask the agent to identify the project, start a session with a fresh ID, and search for the topic before recording another decision. With a manual MCP registration, the agent must call tools to save data. Use [automatic memory](#automatic-memory) for capture and recall hooks.
 
 <details>
 <summary>Test the protocol without an MCP client</summary>
@@ -342,4 +396,4 @@ The tests use temporary databases. The [MCP tool audit](AUDITORIA.md) (in Portug
 
 ### Current scope
 
-Bloodmem provides a CLI, a Blood library, local MCP over stdio and remote MCP on Cloudflare. It does not include a dashboard, automatic database sync, vector search, or editor-specific plugins.
+Bloodmem provides a CLI, a Blood library, automatic harness integrations, local MCP over stdio and remote MCP on Cloudflare. It does not include a dashboard, automatic database sync or vector search.

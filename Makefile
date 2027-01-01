@@ -2,6 +2,13 @@ export PATH := $(HOME)/.blood/bin:$(PATH)
 
 BLOOD := ./scripts/blood 0.0.30
 
+PREFIX ?= $(HOME)/.local
+
+.PHONY: install
+install: build
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 755 bin/bloodmem "$(DESTDIR)$(PREFIX)/bin/bloodmem"
+
 .PHONY: build test consistency probe verify
 build:
 	mkdir -p bin
@@ -12,6 +19,7 @@ test: build
 	$(BLOOD) lint
 	$(BLOOD) test
 	python3 tests/integration.py
+	python3 tests/harness.py
 	./tests/runtime.sh
 
 consistency: build
