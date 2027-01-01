@@ -167,7 +167,7 @@ The endpoint accepts a single JSON-RPC message per POST, up to 4 MiB. Use projec
 
 ## Automatic memory in ax
 
-The [ax integration guide](AX.md) (in Portuguese) explains how the harness uses the same Blood package. When you enable memory, ax retrieves relevant context before each turn and schedules extraction through your configured model provider after the reply. Once you have installed the dependencies in the guide, run `make demo` to test recall across processes with a simulated provider.
+With memory enabled, ax retrieves relevant context before each turn and schedules extraction through your configured model provider after the reply. Set `AX_DIR_CHECKOUT` to your ax checkout (default `../ax`) and run `make demo` to test recall across processes with a simulated provider.
 
 ## Installation
 
@@ -486,7 +486,7 @@ The following optional evaluations require Python 3.11+ and use separate tempora
 | `make eval-observer` | Configured chat model on synthetic assistant replies, handoffs and prompt-time rule selection. |
 | `make clients` | Installed Codex, Claude Code and OpenCode in isolated homes with a loopback test provider. |
 
-The tests use temporary databases. The [MCP tool audit](AUDITORIA.md) (in Portuguese) lists the tests and limitations for each tool.
+The tests use temporary databases. The integration suite checks the MCP catalog against the [documented tools](#tools).
 
 ### Current scope
 
