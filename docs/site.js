@@ -84,6 +84,51 @@
   const command = $('#command');
   const footer = $('.term-foot');
   let cli = false, saved = command.value;
+  const agents = all('.agents a');
+  const picker = $('#agent-select');
+  const install = $('#copy-agent');
+  const installCode = install.querySelector('code');
+  for (const link of agents) picker.add(new Option(link.textContent, link.dataset.agent));
+  // The general demo crosses agents. A logo starts both sessions in that agent.
+  let first = agents[0], second = agents[1];
+  let copyTimer;
+  function installLabel(done) {
+    const label = done ? localized('Copied', 'Copiado') : localized('Copy install command', 'Copiar comando de instalação');
+    install.querySelector('use').setAttribute('href', done ? '#check' : '#copy');
+    install.setAttribute('aria-label', label + ' — ' + installCode.textContent);
+    install.title = label;
+  }
+  install.addEventListener('click', async () => {
+    const text = installCode.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (text !== installCode.textContent) return;
+      installLabel(true);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => installLabel(false), 2000);
+    } catch {
+      window.getSelection().selectAllChildren(installCode);
+    }
+  });
+  function showAgent(i) {
+    const active = i === 2 ? second : first;
+    picker.value = active.dataset.agent;
+    picker.setAttribute('aria-label', localized('Choose agent', 'Escolher agente'));
+    $('.agent-picker').hidden = cli;
+    $('#term-static').hidden = !cli;
+    $('#term-static').textContent = '~/app';
+    $('#term-agent').textContent = active.textContent;
+    $('#agent-logo').src = active.querySelector('img').src;
+    $('#agent-install').hidden = cli;
+    installCode.textContent = 'bloodmem install --ide ' + active.dataset.agent;
+    installLabel(false);
+  }
+  picker.addEventListener('change', () => {
+    const selected = agents[picker.selectedIndex];
+    if (index === 0) first = second = selected;
+    else second = selected;
+    showStep(index === 0 ? 0 : 2, true, index === 0);
+  });
   const output = $('#output');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let index = 0, typing = 0, advance = 0;
@@ -143,10 +188,10 @@
       ['request', localized('Remember to run tests with ', 'Lembre de rodar os testes com '), saved],
       ['answer', localized('Got it. I’ll use that for this project.', 'Combinado. Vou usar esse comando neste projeto.')],
       ['memory', localized('Bloodmem saved the test command', 'O Bloodmem salvou o comando de testes')],
-      ['exit', '/exit']
+      ['exit', localized('Session ending…', 'Encerrando sessão…')]
     ] : [
       ['request', localized('How do I run the tests?', 'Como eu rodo os testes?')],
-      ['memory', localized('Bloodmem recalled 1 project memory', 'O Bloodmem recuperou 1 memória do projeto')],
+      ['memory', localized('Bloodmem recalled the command', 'O Bloodmem recuperou o comando') + ' · ' + first.textContent + localized(' · session 01', ' · sessão 01')],
       ['answer', localized('Run this in the project root:', 'Rode na raiz do projeto:')],
       ['shell', '', saved]
     ];
@@ -194,6 +239,7 @@
     modes.forEach((mode, n) => mode.setAttribute('aria-pressed', String(n === Number(cli))));
     const steps = panels[Number(cli)].querySelectorAll('button');
     const instant = !animate || reduced.matches;
+    showAgent(i);
     $('#term-title').textContent = cli ? 'CLI' : localized('Session ', 'Sessão ') + (i === 2 ? '02' : '01');
     index = i;
     steps.forEach((button, n) => button.setAttribute('aria-pressed', String(n === i)));
@@ -259,10 +305,15 @@
   all('a[href="#demo"]').forEach(link => link.addEventListener('click', () => {
     observer.disconnect();
     cli = false;
+    first = link.dataset.agent ? link : agents[0];
+    second = link.dataset.agent ? link : agents[1];
     showStep(0, true, true);
   }));
   $('#edit').addEventListener('click', () => {
     stopDemo();
+    $('.agent-picker').hidden = true;
+    $('#term-static').hidden = false;
+    $('#term-static').textContent = 'Bloodmem';
     $('#term-title').textContent = 'Demo';
     chat.hidden = footer.hidden = true;
     editor.hidden = false;

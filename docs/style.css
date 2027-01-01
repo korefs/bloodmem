@@ -74,6 +74,15 @@ h1 em{font:italic 400 1.14em/.78 Instrument,Georgia,serif;letter-spacing:-.038em
 .primary svg{width:20px;height:20px;transition:transform .25s}
 .primary:hover svg{transform:translateX(3px)}
 
+.agents{text-align:center;padding:28px 0 58px}
+.agents h2{font-size:11px;font-weight:560;color:var(--soft);text-transform:uppercase;letter-spacing:.14em}
+.agents div,.agents a{display:flex;align-items:center;justify-content:center}
+.agents div{margin-top:19px;gap:clamp(28px,5vw,78px)}
+.agents a{min-height:44px;gap:10px;font-size:clamp(18px,1.55vw,23px);font-weight:580;letter-spacing:-.045em;color:#c7c6ce}
+.agents img{object-fit:contain;opacity:.85;filter:grayscale(1) brightness(1.3);transition:filter .2s,opacity .2s}
+.agents a:is(:hover,:focus-visible){color:white}
+.agents a:is(:hover,:focus-visible) img{filter:none;opacity:1}
+img[src$="t3code.png"]{border-radius:22%}
 #features,#quickstart{border-block:1px solid var(--line);background:#0c0c0f}
 .features{display:grid;grid-template-columns:repeat(4,1fr);padding:47px 0 51px}
 .features article{padding:0 clamp(24px,2.9vw,44px);border-left:1px solid var(--line)}
@@ -99,6 +108,19 @@ h1 em{font:italic 400 1.14em/.78 Instrument,Georgia,serif;letter-spacing:-.038em
 .terminal,.setup{background:#111114;border-radius:16px;overflow:hidden;min-width:0;border:1px solid #ffffff25;box-shadow:0 24px 54px #0003}
 .term-head,.term-foot,.platforms{justify-content:space-between;padding:0 24px;color:#aba9b3;height:57px}
 .term-head,.platforms{border-bottom:1px solid var(--line)}
+.term-context,.agent-picker:not([hidden]),#agent-install:not([hidden]){display:flex;align-items:center}
+.term-context{gap:10px;white-space:nowrap}
+.agent-picker{position:relative;gap:7px;min-height:40px;color:white}
+.agent-picker svg{width:14px;color:var(--soft)}
+.agent-picker select{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.agent-picker:focus-within{outline:2px solid var(--red);outline-offset:3px;border-radius:4px}
+.agent-picker:hover svg{color:white}
+#agent-install{justify-content:flex-end;gap:18px;margin-top:20px;flex-wrap:wrap}
+#agent-install .inline{font-size:14px;color:var(--soft)}
+#agent-install .inline:hover{color:white}
+#copy-agent{background:#111114;border:1px solid var(--line);border-radius:8px;padding:10px 13px;gap:14px;color:#eee;font:450 13px var(--mono);letter-spacing:0}
+#copy-agent svg{color:var(--soft)}
+#copy-agent:hover{border-color:#ffffff45}
 .dots{display:flex;gap:6px}
 .dots i{width:9px;height:9px;background:#44444b;border-radius:50%}
 .dots i:first-child{background:var(--red)}
@@ -131,7 +153,8 @@ code{font:inherit}
 #chat .shell{padding:12px 16px 12px 40px;background:linear-gradient(90deg,#ff394f14,#ff394f03);border:1px solid #ff394f3d;border-radius:8px}
 #chat .shell:before{content:"$";left:16px;color:#ff7586}
 #chat .shell mark{background:none;color:#ffd6dd;padding:0}
-#chat .exit{color:var(--soft)}
+#chat .exit{color:var(--soft);font-size:.9em}
+#chat .exit:before{content:"↳";color:inherit}
 #chat mark{background:#ff394f16;color:#ff92a0;padding:2px 5px;border-radius:4px;box-decoration-break:clone}
 #chat .typing:after{content:"";display:inline-block;width:.55em;height:1.05em;vertical-align:middle;background:var(--red)}
 #chat.closed:not([hidden]){display:grid;place-content:center;text-align:center;justify-items:center;background:radial-gradient(ellipse at center,#fa133419,transparent 65%),#0b0b0e}
@@ -202,6 +225,10 @@ footer .inline svg{transform:rotate(-90deg)}
   .copy>p{font-size:16px;max-width:47vw}
   .actions{gap:10px}
   .actions .button{padding:0 17px;font-size:14px;height:48px}
+  .agents div{gap:24px}
+  .agents a{font-size:17px;gap:7px}
+  .agents img{width:24px;height:24px}
+  #agent-install{justify-content:center;gap:10px}
   .features{grid-template-columns:1fr 1fr;row-gap:36px;padding:38px 0}
   .features article:nth-child(odd){border:0;padding-left:0}
   .features article:nth-child(even){padding-left:34px}
@@ -237,6 +264,13 @@ footer .inline svg{transform:rotate(-90deg)}
   .tools{gap:16px}
   .brand{font-size:20px;gap:4px}
   .brand img{width:32px;height:32px}
+  .agents{padding:16px 0 36px}
+  .agents h2{font-size:10px;letter-spacing:.1em}
+  .agents div{display:grid;grid-template-columns:auto auto;gap:6px 28px;margin-top:15px}
+  .agents a{justify-content:flex-start;font-size:16px}
+  .term-context{gap:6px}
+  .agent-picker{gap:4px}
+  #copy-agent{font-size:clamp(10.5px,3.1vw,13px);padding-inline:9px;gap:7px}
   .features{row-gap:27px}
   .features h2{font-size:17px}
   .features p{font-size:13.5px;line-height:1.5}
@@ -265,6 +299,9 @@ footer .inline svg{transform:rotate(-90deg)}
   footer .inline{margin-left:auto;font-size:13px}
 }
 @media(max-width:380px){
+  .term-head .dots{display:none}
+  .agents div{column-gap:18px}
+  .agents a{font-size:15px}
   .tools{gap:10px}
   .actions .button{padding-inline:12px;font-size:13px}
   .actions svg{width:16px;height:16px}
