@@ -4,11 +4,12 @@ This run uses the [Etch benchmark](https://github.com/francogalfre/etch/tree/15f
 
 ## Results
 
+The table and chart show one configuration per tool. The [raw data](results.json) and [reproduction script](compare.py) retain all seven configurations from the original run.
+
 | Tool | Median | p95 | RAM (PSS) | Tokens per search | Top 5 | First |
 |---|---:|---:|---:|---:|---:|---:|
-| Etch (no model) | 7.80 ms | 13.24 ms | 7.3 MiB | 392 | 31/36 | 25/36 |
 | Bloodmem | 8.33 ms | 13.60 ms | 3.5 MiB | 950 | 32/36 | 23/36 |
-| Etch | 12.96 ms | 20.37 ms | 7.5 MiB | 303 | 32/36 | 26/36 |
+| Etch (with model) | 12.96 ms | 20.37 ms | 7.5 MiB | 303 | 32/36 | 26/36 |
 | Engram | 19.89 ms | 32.26 ms | 27.2 MiB | 1,071 | 32/36 | 26/36 |
 | MCP memory server | 29.15 ms | 59.88 ms | 83.1 MiB | 3,117 | 30/36 | 20/36 |
 | Claude-Mem | 61.71 ms | 126.89 ms | 606.9 MiB | 696 | 33/36 | 27/36 |
@@ -25,7 +26,7 @@ The run used [Bloodmem dcc95204](https://github.com/korefs/bloodmem/commit/dcc95
 3. Repeat the questions six times in dataset order. For each question, shuffle the tools with a seeded random generator and query them one at a time. Time the entire adapter search, including stdio, all MCP round trips and result parsing. Exclude startup, saving, warm-up, scoring and token counting. **Median** and **p95** use the 216 elapsed times per configuration. The p95 is the 206th value in ascending order.
 4. **Tokens** is the mean number of tokens in the MCP text replies per warm-up question, including intermediate calls, using `o200k_base`. **RAM** is a single Linux proportional set size (PSS) snapshot after the timed searches, summed over each tool's processes. It is not peak usage.
 
-Bloodmem uses `mem_search` with the project, full question and a limit of five, with no embedding provider. Etch runs with the release model and again without it. Engram uses `match_mode: "any"`. Claude-Mem searches the index and fetches the matching observations. The MCP memory server uses substring matching, so Etch's adapter searches the full question and individual content words, then ranks by match count. Basic Memory uses `bm_search`. These different calls affect both time and reply size.
+Bloodmem uses `mem_search` with the project, full question and a limit of five, with no embedding provider. The Etch row uses the model distributed with its release. Engram uses `match_mode: "any"`. Claude-Mem searches the index and fetches the matching observations. The MCP memory server uses substring matching, so Etch's adapter searches the full question and individual content words, then ranks by match count. Basic Memory uses `bm_search`. These different calls affect both time and reply size.
 
 This small, warm local workload does not measure large databases, automatic capture, cloud requests or model-generated answers. The VM also ran other processes. See the load and disk activity in the raw results. Transitive packages, model downloads and machine load can change between runs.
 
