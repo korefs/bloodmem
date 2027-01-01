@@ -14,27 +14,28 @@ priv fn observer_key(path: str) -> str needs { std.sys.Env } {
 
 priv fn queue_path(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { bloodmem.Error } {
     if !path.starts_with("https://") { return path.clone() }
-    let base=env("BLOODMEM_HOME","${env("HOME")}/.local/share/bloodmem")
-    if !base.starts_with("/") { fail bloodmem.Error { message:"use an absolute BLOODMEM_HOME" } }
+    let base=data_dir()?
     std.sys.Fs.make_dir_all(base) ?? fail bloodmem.Error { message:"cannot create local observer queue" }
-    "$base/queue-${std.enc.hex_str(std.crypto.sha256(path))}.db"
+    join_path(base,"queue-${std.enc.hex_str(std.crypto.sha256(path))}.db")
 }
 
-priv fn executable() -> str needs { std.sys.Env, std.sys.Fs, std.sys.FsSys } fails { bloodmem.Error } {
-    let arg0=(std.os.argv0_bytes() ?? fail bloodmem.Error { message: "missing executable" }).to_str() ?? fail bloodmem.Error { message: "invalid executable" }
-    let bin = if arg0.contains("/") { arg0.clone() } else { std.sys.which(arg0,.BinaryOnly) ?? fail bloodmem.Error { message: "executable not found" } }
-    std.sys.Fs.resolve(bin) ?? fail bloodmem.Error { message:"cannot resolve executable" }
+priv fn executable() -> str needs { std.sys.Process } fails { bloodmem.Error } {
+    std.sys.Process.self_path() ?? fail bloodmem.Error { message:"cannot resolve executable" }
 }
 
-// Only the executable and target are positional arguments. No payload or
-// credential on the command line, and no open pipe back to the harness.
-priv fn launch_worker(path: str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.FsSys } fails { bloodmem.Error } {
-    let cmd=std.sys.command("/bin/sh")
-    cmd.args=["-c","umask 077; \"$$0\" \"$$1\" worker </dev/null >/dev/null 2>&1 &",executable()?,path.clone()]
-    cmd.timeout_ns=1500000000
-    let out=std.sys.run_bytes(cmd,1000) ?? fail bloodmem.Error { message:"observer queued but launch failed" }
-    if out.status is .Code { code } && code==0 && !out.timed_out { return }
-    fail bloodmem.Error { message:"observer queued but launch failed" }
+// No payload or credential on the command line, and no open pipe back to the harness.
+priv fn launch_worker(path: str) needs { std.sys.Process } fails { bloodmem.Error } {
+    let cmd=std.sys.command(executable()?)
+    cmd.args=[path.clone(),"worker"]
+    let opts=std.sys.SpawnOptions { stdin:.Null, stdout:.Null, stderr:.Null, own_group:false, reset_sigpipe:true, detached:true }
+    let child=std.sys.spawn_io(cmd,opts) ?? fail bloodmem.Error { message:"observer queued but launch failed" }
+    match std.sys.IoChild.detach(move child) {
+        .Ok { .. } => (),
+        .Err { error: std.sys.IoDetachError { child: owned, .. } } => {
+            owned.abort()
+            fail bloodmem.Error { message:"observer queued but detach failed" }
+        },
+    }
 }
 
 priv struct Event { host: str, sid: str, project: str, turn: str }

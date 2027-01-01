@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSy
     }
     if args.len()>0 && (args[0]=="update" || args[0]=="install" || args[0]=="uninstall" || args[0]=="doctor" || args[0]=="status" || args[0]=="hook" || args[0]=="bridge") {
         provide { bloodmem.Native, Permissions } {
-            let _ = Permissions.mask(63)
+            if !std.os.windows() { let _ = Permissions.mask(63) }
             try {
                 if args[0]=="update" { return updater(args)? }
                 if args[0]=="bridge" && args.len()==2 {
@@ -39,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSy
         return 2
     }
     provide { bloodmem.Native, Permissions } {
-        let _ = Permissions.mask(63) // 0077, including new SQLite journals
+        if !std.os.windows() { let _ = Permissions.mask(63) } // 0077, including new SQLite journals
         if args[1]=="mcp" { serve(args[0])?; return 0 }
         let index=args[1]=="reindex" || args[1]=="reindex-prompts"
         if (index && args.len()==3) || ((args[1]=="worker" || args[1]=="queue") && args.len()==2) {

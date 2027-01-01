@@ -50,9 +50,11 @@ priv fn automatic(name: str, key: str, source: str) -> str needs { Native } fail
     identity("$name@${hash[0..24]}",source)?
 }
 
-pub fn detect(dir: str, explicit: str, override_name: str) -> str needs { Native, std.sys.Process, std.sys.Fs } fails { Error } {
+pub fn detect(directory: str, explicit: str, override_name: str) -> str needs { Native, std.sys.Process, std.sys.Fs } fails { Error } {
     if explicit.trim()!="" { return identity(explicit,"explicit_override")? }
     if override_name.trim()!="" { return identity(override_name,"process_override")? }
+    // Git for Windows reports roots with forward slashes.
+    let dir = if std.os.windows() { directory.replace("\\","/") } else { directory.clone() }
     let root = git(dir,["rev-parse","--show-toplevel"])
     let current = dir.clone()
     loop {
@@ -62,7 +64,7 @@ pub fn detect(dir: str, explicit: str, override_name: str) -> str needs { Native
             return identity(text(parse(config)?,"project_name"),"config")?
         }
         if current==root || root=="" { break }
-        let parent = std.path.parent(current) ?? break
+        let parent = std.path.parent_in(std.path.host_flavor(),current) ?? break
         if parent==current { break }
         current = parent
     }

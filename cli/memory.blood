@@ -26,6 +26,13 @@ priv fn filter(program: str, args: [str], input: str, timeout_ns: u64 = 80000000
     fail bloodmem.Error { message: "$program failed, check credentials or endpoint" }
 }
 
+priv fn curl() -> str needs { std.sys.Env } fails { bloodmem.Error } {
+    if !std.os.windows() { return "/usr/bin/curl" }
+    let root=env("SystemRoot")
+    if !absolute(root) { fail bloodmem.Error { message:"invalid SystemRoot" } }
+    join_path(root,"System32\\curl.exe")
+}
+
 priv fn remote(url: str, name: str, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
     let token = env("BLOODMEM_TOKEN")
     if token.len()!=64 { fail bloodmem.Error { message: "set BLOODMEM_TOKEN in the harness environment" } }
@@ -34,7 +41,7 @@ priv fn remote(url: str, name: str, args: std.json.Value) -> str needs { std.sys
     }
     let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${quote(name)},\"arguments\":${args.encode()}}}"
     let input = "header = \"Authorization: Bearer $token\"\ndata-binary = ${quote(body)}\n"
-    let raw = filter("/usr/bin/curl",["-q","-fsS","--max-time","6","--proto","=https","-H","Content-Type: application/json","-H","Accept: application/json, text/event-stream","--config","-","--globoff","--url",url.clone()],input)?
+    let raw = filter(curl()?,["-q","-fsS","--max-time","6","--proto","=https","-H","Content-Type: application/json","-H","Accept: application/json, text/event-stream","--config","-","--globoff","--url",url.clone()],input)?
     let result = bloodmem.field(json(raw)?,"result")
     let content = bloodmem.field(result,"content").at(0) ?? fail bloodmem.Error { message: "unexpected remote response" }
     let value = bloodmem.text(content,"text")
@@ -98,7 +105,7 @@ priv fn loopback(url: str) -> bool {
     url.starts_with("https://127.0.0.1:") || url.starts_with("https://localhost:")
 }
 
-priv fn model_request(url: str, token: str, body: str, seconds: u64 = 4) -> std.json.Value needs { std.sys.Process } fails { bloodmem.Error } {
+priv fn model_request(url: str, token: str, body: str, seconds: u64 = 4) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
     if (!loopback(url) && !url.starts_with("https://")) || has_any(url,["@","?","#","\n","\r","\\"]) {
         fail bloodmem.Error { message: "use HTTPS or a loopback model endpoint" }
     }
@@ -107,14 +114,14 @@ priv fn model_request(url: str, token: str, body: str, seconds: u64 = 4) -> std.
         if token.contains("\n") || token.contains("\r") { fail bloodmem.Error { message: "invalid model token" } }
         header="header = ${quote("Authorization: Bearer $token")}\n"
     }
-    let raw = filter("/usr/bin/curl",["-q","-fsS","--max-time","$seconds","--max-filesize","1048576","--proto","=http,https","-H","Content-Type: application/json","--config","-","--globoff","--url",url.clone()],"${header}data-binary = ${quote(body)}\n",(seconds+1)*1000000000)?
+    let raw = filter(curl()?,["-q","-fsS","--max-time","$seconds","--max-filesize","1048576","--proto","=http,https","-H","Content-Type: application/json","--config","-","--globoff","--url",url.clone()],"${header}data-binary = ${quote(body)}\n",(seconds+1)*1000000000)?
     json(raw)?
 }
 
 // A configured executable is explicitly trusted to perform its own extraction.
 priv fn summarize(s: str) -> str needs { std.sys.Env, std.sys.Process } fails { bloodmem.Error } {
     let extractor = env("BLOODMEM_EXTRACTOR")
-    if !extractor.starts_with("/") { fail bloodmem.Error { message: "extractor must be an absolute path" } }
+    if !absolute(extractor) { fail bloodmem.Error { message: "extractor must be an absolute path" } }
     bloodmem.clip(filter(extractor,[],s)?.trim(),1600)
 }
 

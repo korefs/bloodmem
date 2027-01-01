@@ -55,7 +55,7 @@ Set up Bloodmem for me on this machine. Reply in my preferred language throughou
 
 Follow https://github.com/korefs/bloodmem#automatic-memory and the linked installation instructions. Detect my OS and current client (T3 Code, Claude Code, Codex or OpenCode). If the target is unclear or unsupported, ask before making changes.
 
-Check for an existing install first. If needed, clone https://github.com/korefs/bloodmem.git outside my project, install the required CLI dependencies, run make install and ensure bloodmem is on PATH. Skip the ax demo. Ask before privileged changes.
+Check for an existing install first. If needed, clone https://github.com/korefs/bloodmem.git outside my project. Follow the Windows x64 instructions on Windows or run make install with the required dependencies on Linux and macOS. Ensure bloodmem is on PATH. Skip the ax demo. Ask before privileged changes.
 
 Enable local automatic memory for this client only. Keep existing data and unrelated settings intact. Do not enable remote storage or model extraction. Run bloodmem install --ide NAME --dry-run, replacing NAME with t3code, claude-code, codex or opencode. Check for conflicts before repeating without --dry-run. Ask before replacing any existing integration.
 
@@ -64,7 +64,7 @@ Run bloodmem status and bloodmem doctor. Report what changed, what passed and an
 
 ## Automatic memory
 
-Use a [prebuilt release](#local-installation-and-updates) or [install the build dependencies](#installation) and run `make install` from this checkout. Both install the native executable and its update helper in `~/.local/bin` by default. Add that directory to your PATH.
+On Windows, follow [Windows x64](#windows-x64). On Linux and macOS, use a [prebuilt release](#local-installation-and-updates) or [install the build dependencies](#installation) and run `make install` from this checkout. Both install the native executable and its update helper in `~/.local/bin` by default. Add that directory to your PATH.
 
 Choose your harness or run `bloodmem install` for a prompt.
 
@@ -78,7 +78,7 @@ Choose your harness or run `bloodmem install` for a prompt.
 
 Restart your harness, review any hook trust prompts, then open a new thread. Try saying **“Remember to use JACARANDA-47 on receipts.”** In a second thread in the same project, ask which code to put on receipts. You can switch harnesses between threads.
 
-The default database is `~/.local/share/bloodmem/memory.db`. Set `BLOODMEM_HOME` to another absolute directory before installing to separate data. All clients using the same database can access every project. Automatic recall filters by the [resolved project name](#projects-and-sessions). Different repositories with the same basename get separate keys. When upgrading, check the [project key](#projects-and-sessions) before expecting older notes in a new thread.
+The default database is `%LOCALAPPDATA%\Bloodmem\memory.db` on Windows and `~/.local/share/bloodmem/memory.db` on Linux and macOS. Set `BLOODMEM_HOME` to another absolute directory before installing to separate data. All clients using the same database can access every project. Automatic recall filters by the [resolved project name](#projects-and-sessions). Different repositories with the same basename get separate keys. When upgrading, check the [project key](#projects-and-sessions) before expecting older notes in a new thread.
 
 ### What gets installed
 
@@ -154,7 +154,7 @@ bloodmem install --ide t3code --remote https://bloodmem.YOUR-SUBDOMAIN.workers.d
 bloodmem doctor --remote https://bloodmem.YOUR-SUBDOMAIN.workers.dev/mcp
 ```
 
-The local Blood bridge routes tool calls and hooks to the same remote store. It uses `/usr/bin/curl` for HTTPS with the credential supplied over stdin. Installation checks the endpoint first. A matching pre-existing Codex URL using `bearer_token_env_var = "BLOODMEM_TOKEN"` is reused and left in place on uninstall. Rename conflicting unmanaged registrations before switching stores. To connect just the tools without automatic capture, use the direct HTTP or stdio configuration below.
+The local Blood bridge routes tool calls and hooks to the same remote store. It uses `%SystemRoot%\System32\curl.exe` on Windows and `/usr/bin/curl` elsewhere for HTTPS with the credential supplied over stdin. Installation checks the endpoint first. A matching pre-existing Codex URL using `bearer_token_env_var = "BLOODMEM_TOKEN"` is reused and left in place on uninstall. Rename conflicting unmanaged registrations before switching stores. To connect just the tools without automatic capture, use the direct HTTP or stdio configuration below.
 
 ## Deploy to Cloudflare
 
@@ -189,9 +189,9 @@ With memory enabled, ax retrieves relevant context before each turn and schedule
 
 ### Local installation and updates
 
-Use Python 3.10+ with SQLite support for the updater. The native CLI and ordinary memory operations work without Python. Official binaries target Linux x86-64 (built on Ubuntu 24.04) and Apple Silicon (built on macOS 15). Keep the native SQLite and utf8proc libraries installed. On Ubuntu 24.04 install `libsqlite3-0 libutf8proc3 python3`. On macOS use `brew install sqlite utf8proc python`.
+Use Python 3.10+ with SQLite support for the updater. The native CLI and ordinary memory operations work without Python. Release builds target [Windows x64](#windows-x64), Linux x86-64 (Ubuntu 24.04) and Apple Silicon (macOS 15). Windows builds include SQLite and utf8proc. Keep both libraries installed on Linux and macOS. On Ubuntu 24.04 install `libsqlite3-0 libutf8proc3 python3`. On macOS use `brew install sqlite utf8proc python`.
 
-For a fresh installation or an older CLI without an update command, run this once from a trusted checkout of this repository. It installs the latest stable [GitHub release](https://github.com/korefs/bloodmem/releases) in `~/.local/bin`. It can upgrade an existing binary in that location. Keep `bloodmem` and `bloodmem-update.py` together.
+On Linux and macOS, for a fresh installation or an older CLI without an update command, run this once from a trusted checkout of this repository. It installs the latest stable [GitHub release](https://github.com/korefs/bloodmem/releases) in `~/.local/bin`. It can upgrade an existing binary in that location. Keep `bloodmem` and `bloodmem-update.py` together.
 
 ```sh
 python3 -I scripts/update.py --check
@@ -199,7 +199,7 @@ python3 -I scripts/update.py
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-If no stable release exists yet, use [the source build](#installation) and `make install`. For an existing source installation, [back up the database](#backup-and-restore) first. Running `git pull --ff-only` and `make install` updates from the current branch and bypasses the release updater's backups and rollback.
+If there is no release for your platform yet, use [the source build](#installation). For an existing source installation, [back up the database](#backup-and-restore) first. Running `git pull --ff-only` and `make install` updates from the current branch and bypasses the release updater's backups and rollback.
 
 Once installed, run these from any directory. Close clients and stop other writers before changing versions. Use the same `BLOODMEM_HOME` as your installation.
 
@@ -211,7 +211,7 @@ bloodmem update
 
 - Checks compare numeric versions with the latest stable GitHub release. They never install a release. Set `BLOODMEM_UPDATE_CHECK=1` to also see update notices when running `bloodmem status` or `bloodmem doctor`. With `--remote`, the notice checks the specified server. Normal hooks and searches never check GitHub.
 - Downloads must match the size and [SHA-256 digest reported by GitHub](https://docs.github.com/en/rest/releases/assets). The updater accepts only the expected archive members. An equal or newer installed version stays in place.
-- Before a change, the updater backs up `memory.db` and local observer queues under `$BLOODMEM_HOME/backups` (default `~/.local/share/bloodmem/backups`). Pass `--db /absolute/path/to/extra.db` once for each additional database on **both** update and rollback. It cannot discover arbitrary files used with the CLI.
+- Before a change, the updater backs up `memory.db` and local observer queues under `$BLOODMEM_HOME/backups` (by default `%LOCALAPPDATA%\Bloodmem\backups` on Windows or `~/.local/share/bloodmem/backups` elsewhere). Pass `--db /absolute/path/to/extra.db` once for each additional database on **both** update and rollback. It cannot discover arbitrary files used with the CLI.
 - The candidate runs against a fresh database and disposable copies of the SQLite backups, including committed WAL data. A failed check stops the update. The actual [schema migration](#projects-and-sessions) runs on the next database open. Check the project key if old notes appear to be missing.
 - The updater replaces the executable and helper in place. It leaves client settings alone. For changed hooks, preview `bloodmem install --ide codex --dry-run` and repeat without `--dry-run` if correct. Substitute your client and preserve your original `--remote` argument where applicable. Restart the client and run `bloodmem doctor` against the same target.
 
@@ -244,6 +244,45 @@ The updater uploads a [Worker version](https://developers.cloudflare.com/api/wor
 Use `bloodmem update --cloud --rollback` on the same administrator machine with the same `BLOODMEM_HOME`. This reactivates the saved version only when the current Worker responds, the recorded deployment still matches and the schema and bindings are compatible. It keeps the live database. Cloudflare can reject a [rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) if resources or secrets have changed. If deployment verification fails, inspect the active version in the Cloudflare dashboard and the printed recovery record before retrying. Update any local bridges separately.
 
 ## Installation
+
+### Windows x64
+
+Bloodmem runs natively on 64-bit Windows 10 and 11. The Blood compiler's Windows target is [experimental](https://github.com/anomalyco/blood/blob/v0.0.30/docs/windows-bootstrap.md). The executable includes SQLite with FTS5 and utf8proc. Local CLI and MCP operations need no WSL, Bash or Python. Use Git for Windows for repository detection.
+
+**From a release.** Download [bloodmem-windows-x64.tar.gz](https://github.com/korefs/bloodmem/releases/latest/download/bloodmem-windows-x64.tar.gz), check its SHA-256 against [SHA256SUMS](https://github.com/korefs/bloodmem/releases/latest/download/SHA256SUMS) and extract it to `%LOCALAPPDATA%\Programs\Bloodmem`. Alternatively, run the following command from a trusted checkout with Python 3.10+ and SQLite support. It verifies and installs the latest stable release for your user.
+
+```powershell
+python -I .\scripts\update.py
+```
+
+**From source.** Install x64 PowerShell 7.3+, Visual Studio Build Tools with Desktop development with C++ and the Windows SDK, and LLVM 16+ with `clang.exe`, `llvm-ar.exe` and `lld-link.exe` on PATH. From the repository root run
+
+```powershell
+pwsh -NoProfile -File .\scripts\windows.ps1 -Install
+```
+
+The [build script](scripts/windows.ps1) downloads and checks SHA-256 for Blood 0.0.30, SQLite and utf8proc. Omit `-Install` to build in `bin` only. Close clients before replacing an existing build. A source build bypasses the updater's backup and rollback.
+
+**After either installation**, add `%LOCALAPPDATA%\Programs\Bloodmem` to your user PATH. For the current PowerShell session run
+
+```powershell
+$env:Path = "$env:LOCALAPPDATA\Programs\Bloodmem;$env:Path"
+bloodmem version
+bloodmem install --ide codex --dry-run
+bloodmem install --ide codex
+bloodmem doctor --ide codex
+```
+
+Substitute your [client](#automatic-memory) for `codex`. Windows Codex hooks use PowerShell. Claude Code needs support for [command hooks with an argument list](https://code.claude.com/docs/en/hooks). Restart the client and review the hooks. Keep the executable, update helper and license together. For [updates](#local-installation-and-updates) ensure `python.exe` is on PATH.
+
+The database and backups inherit the folder's Windows permissions. Keep them in a private local folder. To override the default before installation, set `$env:BLOODMEM_HOME` to a fully qualified directory such as `D:\Private\Bloodmem`. To pass JSON without PowerShell argument escaping, pipe UTF-8 input in PowerShell 7.
+
+```powershell
+$db = "$env:TEMP\bloodmem-$([guid]::NewGuid()).db"
+'{"id":"demo","project":"sample"}' | bloodmem $db mem_session_start -
+'{"session_id":"demo","title":"Local","content":"São Paulo"}' | bloodmem $db mem_save -
+'{"query":"sao","project":"sample"}' | bloodmem $db mem_search -
+```
 
 ### Apple Silicon Macs
 
@@ -501,9 +540,9 @@ The [core package](core/) implements storage, migrations, search, and memory rul
 
 ### Publishing releases
 
-Run `make package` on each supported native platform. For the Worker, run `npm ci`, `make cloud-test` and `make package-cloud`. The archives appear in `bin/`. To rehearse a local upgrade, run `python3 tests/updates.py` after building. Set `BLOODMEM_OLD_BIN` to a previous compatible executable and `BLOODMEM_V1_BIN` to a schema 1 executable to exercise both rollback paths. For `make cloud-test`, the equivalent optional fixtures are `BLOODMEM_PREVIOUS_WASM` and `BLOODMEM_V1_WASM`. Use absolute paths to trusted builds.
+Run `make package` on Linux and macOS. For Windows x64, run the [Windows workflow](.github/workflows/windows.yml) to build, test and package the CLI. For the Worker, run `npm ci`, `make cloud-test` and `make package-cloud`. The archives appear in `bin/`. To rehearse a local upgrade, run `python3 tests/updates.py` after building. Set `BLOODMEM_OLD_BIN` to a previous compatible executable and `BLOODMEM_V1_BIN` to a schema 1 executable to exercise both rollback paths. For `make cloud-test`, the equivalent optional fixtures are `BLOODMEM_PREVIOUS_WASM` and `BLOODMEM_V1_WASM`. Use absolute paths to trusted builds.
 
-Keep the version in `core/package.blood`, `core/rpc.blood` and the website in sync. When changing the database schema, also update the schema reported by MCP. A pushed `vX.Y.Z` tag triggers the [release workflow](.github/workflows/release.yml). It checks the tag against the executable, runs tests, and publishes Linux x86-64, macOS arm64 and Cloudflare archives with `SHA256SUMS` to GitHub Releases. Ordinary pushes to the default branch do not publish a release or update anyone's installation.
+Keep the version in `core/package.blood`, `core/rpc.blood` and the website in sync. When changing the database schema, also update the schema reported by MCP. A pushed `vX.Y.Z` tag triggers the [release workflow](.github/workflows/release.yml). It checks the tag against the executable, runs tests, and publishes Windows x64, Linux x86-64, macOS arm64 and Cloudflare archives with `SHA256SUMS` to GitHub Releases. Ordinary pushes to the default branch do not publish a release or update anyone's installation.
 
 ### Cloudflare development
 

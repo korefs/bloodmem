@@ -58,7 +58,7 @@
       </div>
       <div class="wrap intro">
         <div class="copy">
-          <div class="version"><i></i>v0.2.0<span></span><a href="https://blood-lang.org/"><b data-pt="Feito em Blood">Built with Blood</b><svg aria-hidden="true"><use href="#external"/></svg></a></div>
+          <div class="version"><i></i>v0.2.1<span></span><a href="https://blood-lang.org/"><b data-pt="Feito em Blood">Built with Blood</b><svg aria-hidden="true"><use href="#external"/></svg></a></div>
           <h1 id="headline"><span data-pt="Memória que">Memory that</span><br><span data-pt="fica com ">stays </span><em data-pt="você.">yours.</em></h1>
           <p data-pt="Seus agentes de IA lembram das decisões entre sessões e ferramentas. Rode o Bloodmem localmente ou hospede na sua própria conta Cloudflare.">Give your AI agents persistent memory across sessions and tools. Run it locally or deploy it to your own Cloudflare account.</p>
           <div class="actions">
@@ -171,7 +171,7 @@
 
 Follow https://github.com/korefs/bloodmem#automatic-memory and the linked installation instructions. Detect my OS and current client (T3 Code, Claude Code, Codex or OpenCode). If the target is unclear or unsupported, ask before making changes.
 
-Check for an existing install first. If needed, clone https://github.com/korefs/bloodmem.git outside my project, install the required CLI dependencies, run make install and ensure bloodmem is on PATH. Skip the ax demo. Ask before privileged changes.
+Check for an existing install first. If needed, clone https://github.com/korefs/bloodmem.git outside my project, follow the Windows x64 instructions on Windows or run make install with the required dependencies on Linux and macOS. Ensure bloodmem is on PATH. Skip the ax demo. Ask before privileged changes.
 
 Enable local automatic memory for this client only. Keep existing data and unrelated settings intact. Do not enable remote storage or model extraction. Run bloodmem install --ide NAME --dry-run, replacing NAME with t3code, claude-code, codex or opencode. Check for conflicts before repeating without --dry-run. Ask before replacing any existing integration.
 
@@ -183,6 +183,7 @@ Run bloodmem status and bloodmem doctor. Report what changed, what passed and an
           <div class="platforms" role="group" aria-label="Platform">
             <button aria-pressed="true">macOS</button>
             <button aria-pressed="false">Ubuntu</button>
+            <button aria-pressed="false">Windows</button>
             <button id="copy-code"><svg aria-hidden="true"><use href="#copy"/></svg><span aria-live="polite" data-pt="Copiar">Copy</span></button>
           </div>
           <p id="requires" data-pt="Apple Silicon · Requer Homebrew e as ferramentas de linha de comando do Xcode.">Apple Silicon · Requires Homebrew and Xcode Command Line Tools.</p>

@@ -1,0 +1,37 @@
+name: Windows x64
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build native CLI
+        run: .\scripts\windows.ps1
+      - name: Test Windows integrations and offline upgrades
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -X utf8 tests/integration.py
+          python -X utf8 tests/updates.py
+      - name: Package native CLI
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$(.\bin\bloodmem.exe version)" -ne $env:GITHUB_REF_NAME) {
+            throw 'Tag does not match the CLI version'
+          }
+          tar -czf bin/bloodmem-windows-x64.tar.gz -C bin bloodmem.exe bloodmem-update.py utf8proc-LICENSE.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodmem-windows-x64
+          path: bin/bloodmem-windows-x64.tar.gz
+          if-no-files-found: error

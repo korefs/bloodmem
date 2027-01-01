@@ -1,5 +1,25 @@
 namespace cli
 
+priv fn absolute(path: str) -> bool {
+    if std.os.windows() { std.path.is_fully_qualified_win(path) } else { std.path.is_abs(path) }
+}
+
+priv fn join_path(dir: str, file: str) -> str {
+    std.path.join_in(std.path.host_flavor(),dir,file)
+}
+
+priv fn user_home() -> str needs { std.sys.Env } { std.sys.home_dir() ?? "" }
+
+priv fn data_dir() -> str needs { std.sys.Env } fails { bloodmem.Error } {
+    let dir = env("BLOODMEM_HOME")
+    if dir=="" {
+        dir = if std.os.windows() { join_path(env("LOCALAPPDATA"),"Bloodmem") }
+              else { join_path(user_home(),".local/share/bloodmem") }
+    }
+    if !absolute(dir) { fail bloodmem.Error { message:"use an absolute BLOODMEM_HOME" } }
+    dir
+}
+
 priv struct Edit { path: str, before: str, after: str }
 
 priv fn load(path: str) -> str needs { std.sys.Fs } fails { bloodmem.Error } {
@@ -29,6 +49,19 @@ priv fn put(v: std.json.Value, key: str, raw: str) -> std.json.Value fails { blo
 
 priv fn shell(s: str) -> str { "'${s.replace("'","'\\''")}'" }
 
+priv fn handler(exe: str, target: str, host: str) -> str fails { bloodmem.Error } {
+    if std.os.windows() && host=="claude-code" {
+        return "\"command\":${quote(exe)},\"args\":[\"hook\",\"--bloodmem\",\"$host\",${quote(target)}]"
+    }
+    let command = "${shell(exe)} hook --bloodmem $host ${shell(target)}"
+    if std.os.windows() {
+        // PowerShell also recognizes typographic quotes as string delimiters.
+        if has_any("$exe$target",["‘","’","‚","‛","\n","\r"]) { fail bloodmem.Error { message:"unsafe PowerShell hook path" } }
+        command = "& '${exe.replace("'","''")}' hook --bloodmem $host '${target.replace("'","''")}'"
+    }
+    "\"command\":${quote(command)}"
+}
+
 priv fn hooks(raw: str, command: str, host: str, remove: bool) -> str fails { bloodmem.Error } {
     let root = object(raw)?
     let h = bloodmem.field(root,"hooks")
@@ -45,7 +78,10 @@ priv fn hooks(raw: str, command: str, host: str, remove: bool) -> str fails { bl
             let inner = Vec<str>.new()
             for j in 0..commands.len() {
                 let entry = commands.at(j) ?? continue
-                if !bloodmem.text(entry,"command").contains(" hook --bloodmem ") { inner.push(entry.encode()) }
+                let args = bloodmem.field(entry,"args")
+                let direct = args.len()==4 && (args.at(0) ?? std.json.Value.Null).encode()==quote("hook") &&
+                    (args.at(1) ?? std.json.Value.Null).encode()==quote("--bloodmem")
+                if !direct && !bloodmem.text(entry,"command").contains(" hook --bloodmem ") { inner.push(entry.encode()) }
             }
             if inner.len()==commands.len() { keep.push(rule.encode()) }
             else {
@@ -54,8 +90,8 @@ priv fn hooks(raw: str, command: str, host: str, remove: bool) -> str fails { bl
             }
         }
         if !remove {
-            let matcher = if event.starts_with("PostToolUse") { "\"matcher\":\"^(Edit|Write|MultiEdit|Read|Bash|apply_patch|read_file|exec_command|shell_command|shell)$\"," } else { "" }
-            keep.push("{$matcher\"hooks\":[{\"type\":\"command\",\"command\":${quote(command)}}]}")
+            let matcher = if event.starts_with("PostToolUse") { "\"matcher\":\"^(Edit|Write|MultiEdit|Read|Bash|PowerShell|apply_patch|read_file|exec_command|shell_command|shell)$\"," } else { "" }
+            keep.push("{$matcher\"hooks\":[{\"type\":\"command\",$command}]}")
             changed = true
         }
         if keep.len()>0 || old.len()>0 { h = put(h,event,if keep.len()>0 { "[${std.text.join(keep,",")}]" } else { "" })? }
@@ -79,8 +115,9 @@ priv fn claude_mcp(raw: str, exe: str, path: str, remove: bool) -> str fails { b
 }
 
 priv fn codex_mcp(raw: str, exe: str, path: str, remove: bool) -> str fails { bloodmem.Error } {
-    let head = "# >>> bloodmem managed >>>\n"
-    let tail = "# <<< bloodmem managed <<<\n"
+    let newline = if raw.contains("\r\n") && !raw.contains("# >>> bloodmem managed >>>\n") { "\r\n" } else { "\n" }
+    let head = "# >>> bloodmem managed >>>$newline"
+    let tail = "# <<< bloodmem managed <<<$newline"
     let base = raw.clone()
     let start=raw.find(head) ?? raw.len()
     if start<raw.len() {
@@ -109,33 +146,34 @@ priv fn codex_mcp(raw: str, exe: str, path: str, remove: bool) -> str fails { bl
         if path.starts_with("https://") && matches_url && matches_token { return raw.clone() }
         fail bloodmem.Error { message: "unmanaged Codex MCP named bloodmem. Pass --remote with the matching URL to reuse a BLOODMEM_TOKEN server, or rename the existing entry" }
     }
-    if base!="" && !base.ends_with("\n") { base.push("\n") }
+    if base!="" && !base.ends_with("\n") { base.push(newline) }
     let names:Vec<str>=["BLOODMEM_PROJECT","BLOODMEM_EMBEDDING_URL","BLOODMEM_EMBEDDING_MODEL","BLOODMEM_EMBEDDING_TOKEN","BLOODMEM_MIN_SIMILARITY",
         "BLOODMEM_EMBED_PROMPTS","BLOODMEM_RULE_SELECTOR","BLOODMEM_RULE_TIMEOUT","BLOODMEM_MODEL_URL","BLOODMEM_MODEL","BLOODMEM_MODEL_TOKEN"]
     if path.starts_with("https://") { names.push("BLOODMEM_TOKEN") }
-    let pass="env_vars = ${std.json.encode(names)}\n"
-    "${base}${head}[mcp_servers.bloodmem]\ncommand = ${quote(exe)}\nargs = [\"bridge\", ${quote(path)}]\n${pass}$tail"
+    let pass="env_vars = ${std.json.encode(names)}$newline"
+    "${base}${head}[mcp_servers.bloodmem]${newline}command = ${quote(exe)}${newline}args = [\"bridge\", ${quote(path)}]$newline${pass}$tail"
 }
 
 priv struct Setup { exe: str, target: str, remove: bool }
 
 priv fn plan(mut edits: Vec<Edit>, host: str, home: str, setup: Setup) needs { std.sys.Fs, std.sys.Env } fails { bloodmem.Error } {
     let Setup { exe, target, remove } = setup
-    if !home.starts_with("/") { fail bloodmem.Error { message: "expected absolute config directory" } }
-    let command = "${shell(exe)} hook --bloodmem $host ${shell(target)}"
+    if !absolute(home) { fail bloodmem.Error { message: "expected absolute config directory" } }
     if host=="opencode" {
-        let path = "$home/plugins/bloodmem.js"
+        let path = join_path(join_path(home,"plugins"),"bloodmem.js")
         let raw = load(path)?
-        if raw!="" && !raw.starts_with("// Managed by bloodmem\n") { fail bloodmem.Error { message: "unmanaged $path" } }
+        if raw!="" && !raw.starts_with("// Managed by bloodmem\n") && !raw.starts_with("// Managed by bloodmem\r\n") { fail bloodmem.Error { message: "unmanaged $path" } }
         edits.push(Edit { path, before: raw, after: if remove { "" } else { plugin(exe,target) } })
         return
     }
-    let config = if host=="codex" { "$home/config.toml" } else if env("CLAUDE_CONFIG_DIR")=="" && home=="${env("HOME")}/.claude" { "$home.json" } else { "$home/.claude.json" }
-    let events = if host=="codex" { "$home/hooks.json" } else { "$home/settings.json" }
+    let config = if host=="codex" { join_path(home,"config.toml") }
+        else if env("CLAUDE_CONFIG_DIR")=="" && home==join_path(user_home(),".claude") { "$home.json" }
+        else { join_path(home,".claude.json") }
+    let events = join_path(home,if host=="codex" { "hooks.json" } else { "settings.json" })
     let raw = load(config)?
     let next = if host=="codex" { codex_mcp(raw,exe,target,remove)? } else { claude_mcp(raw,exe,target,remove)? }
     let settings = load(events)?
-    let updated = hooks(settings,command,host,remove)?
+    let updated = hooks(settings,if remove { "" } else { handler(exe,target,host)? },host,remove)?
     if host!="codex" && next!=raw { next="${std.json.encode_pretty(json(next)?)}\n" }
     if updated!=settings { updated="${std.json.encode_pretty(json(updated)?)}\n" }
     edits.push(Edit { path: config, before: raw, after: next })
@@ -143,16 +181,16 @@ priv fn plan(mut edits: Vec<Edit>, host: str, home: str, setup: Setup) needs { s
 }
 
 priv fn home_for(host: str) -> str needs { std.sys.Env } {
-    let base = env("HOME")
+    let base = user_home()
     match host {
-        "codex" => env("CODEX_HOME","$base/.codex"),
-        "claude-code" => env("CLAUDE_CONFIG_DIR","$base/.claude"),
+        "codex" => env("CODEX_HOME",join_path(base,".codex")),
+        "claude-code" => env("CLAUDE_CONFIG_DIR",join_path(base,".claude")),
         _ => env("OPENCODE_CONFIG_DIR","${env("XDG_CONFIG_HOME","$base/.config")}/opencode"),
     }
 }
 
 priv fn t3(mut edits: Vec<Edit>, exe: str, target: str, remove: bool) needs { std.sys.Fs, std.sys.Env } fails { bloodmem.Error } {
-    let root = env("T3CODE_HOME","${env("HOME")}/.t3")
+    let root = env("T3CODE_HOME","${user_home()}/.t3")
     let settings = object(load("$root/userdata/settings.json")?)?
     let instances = bloodmem.field(settings,"providerInstances")
     let legacy = bloodmem.field(settings,"providers")
@@ -185,12 +223,12 @@ priv fn t3(mut edits: Vec<Edit>, exe: str, target: str, remove: bool) needs { st
                     home=bloodmem.text(v,"value")
                 }
             }
-            if driver=="codex" && bloodmem.text(cfg,"setupMode")=="managed" { home="${env("HOME")}/.codex" }
+            if driver=="codex" && bloodmem.text(cfg,"setupMode")=="managed" { home=join_path(user_home(),".codex") }
             for field in ["homePath","codexHome","claudeConfigDir","configDir","homeDir"] {
                 let value = bloodmem.text(cfg,field)
                 if value!="" { home=value }
             }
-            if home.starts_with("~/") { home = "${env("HOME")}${home[1..]}" }
+            if home.starts_with("~/") || std.os.windows() && home.starts_with("~\\") { home = "${user_home()}${home[1..]}" }
             if !homes.contains(home) {
                 plan(mut edits,host,home,Setup { exe: exe.clone(), target: target.clone(), remove })?
                 homes.push(home.clone())
@@ -205,10 +243,10 @@ priv fn manage(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys
     let check = action=="status" || action=="doctor"
     let host = ""
     let dry = check
-    let base = env("HOME")
-    if !base.starts_with("/") { fail bloodmem.Error { message: "HOME must be absolute" } }
-    let dir = env("BLOODMEM_HOME","$base/.local/share/bloodmem")
-    let target = "$dir/memory.db"
+    let base = user_home()
+    if !absolute(base) { fail bloodmem.Error { message: "user home must be absolute" } }
+    let dir = data_dir()?
+    let target = join_path(dir,"memory.db")
     let i:u64 = 1
     loop {
         if i>=args.len() { break }
@@ -238,12 +276,9 @@ priv fn manage(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys
         host=(buf.to_str() ?? "").trim()
     }
     let exe=executable()?
-    if !target.starts_with("/") && !target.starts_with("https://") { fail bloodmem.Error { message: "use an absolute BLOODMEM_HOME" } }
-    if target.starts_with("/") && std.sys.Fs.exists(dir)? {
-        target="${std.sys.Fs.resolve(dir)?}/memory.db"
-    } else if !dry && !remove && target.starts_with("/") {
-        std.sys.Fs.make_dir_all(dir)?
-        target="${std.sys.Fs.resolve(dir)?}/memory.db"
+    if !target.starts_with("https://") {
+        if !dry && !remove { std.sys.Fs.make_dir_all(dir)? }
+        if std.sys.Fs.exists(dir)? { target=join_path(std.sys.Fs.resolve(dir)?,"memory.db") }
     }
     let edits=Vec<Edit>.new()
     for h in ["codex","claude-code","opencode"] {
@@ -269,8 +304,10 @@ priv fn manage(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys
     }
     let seen=Vec<str>.new()
     for e in edits {
-        if seen.contains(e.path) { continue }
-        seen.push(e.path.clone())
+        // T3 and a standalone client can name the same Windows home with different separators.
+        let key = if std.os.windows() { std.text.ascii_lower_str(std.path.normalize_in(.Windows,e.path)) } else { e.path.clone() }
+        if seen.contains(key) { continue }
+        seen.push(key)
         if check {
             let state=if e.before!=e.after { "installed" } else if e.path.ends_with("config.toml") && e.before.contains("[mcp_servers.bloodmem]") { "external" } else { "absent" }
             std.sys.Stdio.write_out("$state  ${e.path}\n")?
@@ -279,7 +316,7 @@ priv fn manage(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys
         if e.before==e.after { continue }
         std.sys.Stdio.write_out("$action  ${e.path}\n")?
         if dry { continue }
-        std.sys.Fs.make_dir_all(std.path.parent(e.path) ?? return 1)?
+        std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(),e.path) ?? return 1)?
         if load(e.path)?!=e.before { fail bloodmem.Error { message: "config changed, retry" } }
         if e.before!="" && !std.sys.Fs.exists("${e.path}.bloodmem.bak")? { std.sys.Fs.write_atomic("${e.path}.bloodmem.bak",e.before)? }
         if e.after=="" { std.sys.Fs.remove(e.path)? } else { std.sys.Fs.write_atomic(e.path,e.after)? }

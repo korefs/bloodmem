@@ -288,7 +288,7 @@ priv fn tool_note(a: std.json.Value, cwd: str) -> Option<Note> needs { std.sys.E
         if bloodmem.field(bloodmem.field(result,"metadata"),key).as_i64() is .Some(code) { has_exit=true; if code!=0 { failed=true } }
     }
     let name = std.text.ascii_lower_str(tool)
-    if name=="bash" || name=="shell" || name=="exec_command" || name=="shell_command" {
+    if name=="bash" || name=="powershell" || name=="shell" || name=="exec_command" || name=="shell_command" {
         let command = bloodmem.text(args,"command")
         if command=="" { command=bloodmem.text(args,"cmd") }
         let tokens=bloodmem.field(args,"command")

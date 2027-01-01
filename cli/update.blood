@@ -2,12 +2,12 @@ namespace cli
 
 // The optional helper travels with the executable, never with the current project.
 priv fn updater(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Stdio } fails { bloodmem.Error, std.sys.IoError } {
-    let dir = std.path.parent(executable()?) ?? return 1
-    let helper = "$dir/bloodmem-update.py"
+    let dir = std.path.parent_in(std.path.host_flavor(),executable()?) ?? return 1
+    let helper = join_path(dir,"bloodmem-update.py")
     if !std.sys.Fs.exists(helper)? { fail bloodmem.Error { message: "missing $helper, reinstall Bloodmem" } }
-    let python = std.sys.which("python3",.BinaryOnly) ?? fail bloodmem.Error { message: "updates require Python 3.10+" }
+    let python = std.sys.which(if std.os.windows() { "python.exe" } else { "python3" },.BinaryOnly) ?? fail bloodmem.Error { message: "updates require Python 3.10+" }
     let cmd = std.sys.command(python)
-    cmd.args = ["-I", helper]
+    cmd.args = ["-I", "-X", "utf8", helper]
     for i in 1..args.len() { cmd.args.push(args[i].clone()) }
     cmd.timeout_ns = 600000000000
     let out = std.sys.run_bytes(cmd,65536) ?? fail bloodmem.Error { message: "cannot run the update helper" }

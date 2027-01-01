@@ -1,6 +1,6 @@
 namespace bloodmem
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 
 // Both transports use the same dispatcher. A tool can fail after changing
 // multiple rows, so the host needs a rollback signal even for HTTP 200.

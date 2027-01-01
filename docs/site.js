@@ -42,7 +42,12 @@
   const mac = code.textContent;
   const linux = mac.replace('brew install sqlite utf8proc',
     'sudo apt-get update\nsudo apt-get install -y build-essential clang curl git libsqlite3-dev libutf8proc-dev');
-  let ubuntu = false;
+  const windows = String.raw`git clone https://github.com/korefs/bloodmem.git
+cd bloodmem
+python -I .\scripts\update.py
+$env:Path = "$env:LOCALAPPDATA\Programs\Bloodmem;$env:Path"
+bloodmem version`;
+  let selectedPlatform = 0;
   function bindCopy(button, source) {
     const label = button.querySelector('span');
     const english = label.textContent;
@@ -71,12 +76,15 @@
   }
   const resetCode = bindCopy($('#copy-code'), code);
   const resetPrompt = bindCopy($('#copy-prompt'), $('#setup-prompt'));
-  function selectPlatform(useLinux) {
-    ubuntu = useLinux;
-    platform[0].setAttribute('aria-pressed', String(!ubuntu));
-    platform[1].setAttribute('aria-pressed', String(ubuntu));
-    code.textContent = ubuntu ? linux : mac;
-    if (ubuntu) {
+  function selectPlatform(index) {
+    selectedPlatform = index;
+    platform.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+    code.textContent = [mac, linux, windows][index];
+    if (index === 2) {
+      $('#requires').textContent = localized(
+        'Windows x64 · Install from PowerShell with Git and Python 3.10+ on PATH.',
+        'Windows x64 · Instale pelo PowerShell com Git e Python 3.10+ no PATH.');
+    } else if (index === 1) {
       $('#requires').textContent = localized('Ubuntu 24.04 · Tested on Linux x86-64.', 'Ubuntu 24.04 · Testado no Linux x86-64.');
     } else {
       const [el, en] = labels.find(([el]) => el.id === 'requires');
@@ -84,7 +92,7 @@
     }
     resetCode();
   }
-  platform.forEach((button, i) => button.addEventListener('click', () => selectPlatform(i === 1)));
+  platform.forEach((button, i) => button.addEventListener('click', () => selectPlatform(i)));
 
   // Both demos are local simulations. The command is only ever rendered as text.
   const modes = all('.modes button');
@@ -351,7 +359,7 @@
   reduced.addEventListener('change', () => { if (editor.hidden) showStep(index, false); });
   function refresh() {
     translate();
-    selectPlatform(ubuntu);
+    selectPlatform(selectedPlatform);
     if (editor.hidden) showStep(index, false);
   }
   language.hidden = false;

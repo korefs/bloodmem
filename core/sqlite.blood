@@ -1,6 +1,6 @@
 namespace bloodmem
 
-// LP64 on Linux x86-64 and macOS arm64. The handles never escape this package. SQLite copies each
+// 64-bit pointers on Linux, macOS and Windows. The handles never escape this package. SQLite copies each
 // binding (SQLITE_TRANSIENT) before the Blood buffer leaves scope.
 pub extern service Native {
     fn open(@ptr path: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"

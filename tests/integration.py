@@ -4,13 +4,14 @@ import json
 import os
 import re
 from pathlib import Path
-import select
+from contextlib import closing
+from threading import Timer
 import sqlite3
 import subprocess as sp
 import tempfile
 import unittest
 
-BIN = Path(__file__).resolve().parents[1] / "bin/bloodmem"
+BIN = Path(__file__).resolve().parents[1] / "bin" / ("bloodmem.exe" if os.name == "nt" else "bloodmem")
 
 
 class Integration(unittest.TestCase):
@@ -22,7 +23,7 @@ class Integration(unittest.TestCase):
 
     def call(self, tool, args=None, fail=False, env=None):
         p = sp.run([BIN,self.db,tool,"-"],input=json.dumps(args or {}),cwd=self.root,
-                   text=True,capture_output=True,env=env,timeout=12)
+                   encoding="utf-8",capture_output=True,env=env,timeout=12)
         self.assertEqual(p.returncode, int(fail), p.stderr)
         if fail:
             self.assertEqual(p.stdout,"")
@@ -34,15 +35,21 @@ class Integration(unittest.TestCase):
         self.call("mem_session_start",dict(id="session",project="example"))
 
     def test_stdio(self):
-        with sp.Popen([BIN,self.db,"mcp"],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE,bufsize=0) as p:
+        with sp.Popen([BIN,self.db,"mcp"],stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE) as p:
             def send(message):
                 p.stdin.write(message+b"\n")
+                p.stdin.flush()
 
             def read():
-                if not select.select([p.stdout],[],[],5)[0]:
-                    p.kill()
-                    self.fail("no stdio response")
-                return json.loads(p.stdout.readline())
+                # Windows select() only accepts sockets.
+                timeout = Timer(5, p.kill)
+                timeout.start()
+                try:
+                    line = p.stdout.readline()
+                    self.assertTrue(line, "no stdio response")
+                    return json.loads(line)
+                finally:
+                    timeout.cancel()
 
             def request(i,method,**params):
                 msg = dict(jsonrpc="2.0",method=method,params=params)
@@ -71,7 +78,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(details["files_referenced"]["items"]["type"],"string")
             self.assertIn("tool",details["source"]["enum"])
             self.assertEqual(len(names),len(tools))
-            readme = (BIN.parents[1] / "README.md").read_text()
+            readme = (BIN.parents[1] / "README.md").read_text(encoding="utf-8")
             catalog_section = readme.split("## Tools\n", 1)[1].split("\n## ", 1)[0]
             documented = re.findall(r"`(mem_\w+)`", catalog_section)
             self.assertCountEqual(names,documented)
@@ -87,7 +94,60 @@ class Integration(unittest.TestCase):
             self.assertEqual(p.wait(timeout=5),0)
             self.assertEqual(p.stderr.read(),b"")
         self.assertEqual(self.call("mem_get_observation",{"id":1})["content"],body)
-        self.assertEqual(self.db.stat().st_mode & 0o777,0o600)
+        if os.name != "nt":
+            self.assertEqual(self.db.stat().st_mode & 0o777,0o600)
+
+    @unittest.skipUnless(os.name == "nt", "Windows profile and hook formats")
+    def test_windows_install(self):
+        import tomllib
+
+        profile = self.root / "Ana's São Paulo"
+        local = profile / "AppData/Local"
+        codex = profile / ".codex"
+        codex.mkdir(parents=True)
+        config = codex / "config.toml"
+        original = b'# my config\r\n'
+        config.write_bytes(original)
+        settings = profile / ".t3/userdata/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"providers":{"codex":{"homePath":codex.as_posix()}}}))
+        env = dict(PATH=os.environ["PATH"], SystemRoot=os.environ["SystemRoot"],
+                   USERPROFILE=str(profile), LOCALAPPDATA=str(local), BLOODMEM_PROJECT="demo")
+
+        def run(*args, data="", fail=False, **extra):
+            result = sp.run([BIN, *args], env=dict(env, **extra), input=data, encoding="utf-8",
+                            capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, int(fail), result.stderr)
+            return result.stdout
+
+        run("install", "--ide", "codex", fail=True, BLOODMEM_HOME="C:relative")
+        run("install", "--ide", "t3code", "--dry-run")
+        self.assertFalse(local.exists())
+        for client in ("t3code", "codex", "claude-code", "opencode"):
+            run("install", "--ide", client)
+        db = local / "Bloodmem/memory.db"
+        self.assertTrue(db.exists())
+        self.assertIn("Storage OK", run("doctor", "--ide", "codex"))
+        server = tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]["bloodmem"]
+        self.assertEqual(Path(server["command"]), BIN)
+        self.assertEqual(Path(server["args"][1]), db)
+        self.assertEqual(config.with_suffix(".toml.bloodmem.bak").read_bytes(), original)
+        hooks = json.loads((codex / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        command = hooks["SessionStart"][0]["hooks"][0]["command"]
+        self.assertTrue(command.startswith("& '"))
+        self.assertIn("Ana''s São Paulo", command)
+        settings = json.loads((profile / ".claude/settings.json").read_text(encoding="utf-8"))
+        hook = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        self.assertEqual(Path(hook["command"]), BIN)
+        run(*hook["args"], data=json.dumps(dict(hook_event_name="UserPromptSubmit",
+            session_id="win", prompt="Prefiro usar AZUL-14 para emitir recibos.")))
+        self.assertIn("AZUL-14", run(db, "mem_search", "-", data='{"query":"recibos"}'))
+        plugin = profile / ".config/opencode/plugins/bloodmem.js"
+        self.assertTrue(plugin.exists())
+        run("uninstall", "--all")
+        self.assertEqual(config.read_bytes(), original)
+        self.assertFalse(plugin.exists())
+        self.assertTrue(db.exists())
 
     def test_no_phantom_writes(self):
         self.call("mem_session_end",dict(id="missing"),fail=True)
@@ -117,18 +177,18 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.db.exists())
 
     def test_refuse_unrelated_future_and_broken_migration(self):
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.executescript("create table personal(text); insert into personal values('preserve');")
         old=self.db.read_bytes()
         self.call("mem_stats",fail=True)
         self.call("migrate",fail=True)
         self.assertEqual(old,self.db.read_bytes())
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.executescript("create table sessions(id);create table observations(id);create table user_prompts(id);")
         old=self.db.read_bytes()
         self.call("migrate",fail=True)
         self.assertEqual(old,self.db.read_bytes())
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("pragma user_version=999")
         old=self.db.read_bytes()
         self.call("migrate",fail=True)
@@ -138,7 +198,7 @@ class Integration(unittest.TestCase):
         self.start()
         p=dict(title="original",session_id="session",content="body",topic_key="test/x")
         self.call("mem_save",p)
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("CREATE TRIGGER stop BEFORE UPDATE ON observations BEGIN SELECT RAISE(ABORT,'fault'); END")
         self.assertIn("fault",self.call("mem_save",dict(p,title="changed"),fail=True))
         self.assertIsNone(self.call("mem_versions",dict(id=1)))
@@ -372,7 +432,7 @@ class Integration(unittest.TestCase):
         entry=self.call("mem_rules",listing)[0]
         self.assertEqual((entry["rule_state"],entry["strength"]),("pending",0))
         self.call("mem_rule",dict(review,revision_count=2))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE observations SET expires_at='2001-01-01' WHERE id=1")
         data=self.call("mem_export")
         self.db=self.root/"restored.db"
@@ -639,7 +699,7 @@ class Integration(unittest.TestCase):
         self.call("mem_save",original)
         self.call("mem_update",dict(expected_project="example",id=1,content="Legacy revised"))
         self.call("mem_save_prompt",dict(session_id="session",content="Check invoice data"))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='trigger'").fetchall():
                 db.execute(f"DROP TRIGGER {name}")
             db.executescript("""
@@ -656,7 +716,7 @@ class Integration(unittest.TestCase):
             """)
         # A conflicting column at the end of the migration rolls back its first steps.
         self.call("mem_stats",fail=True)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute("pragma user_version").fetchone()[0],1)
             self.assertNotIn("summary_auto",{r[1] for r in db.execute("pragma table_info(sessions)")})
             db.execute("ALTER TABLE observation_versions DROP COLUMN details")
@@ -666,7 +726,7 @@ class Integration(unittest.TestCase):
         self.call("mem_save",dict(original,details=dict(concepts=["order"])))
         self.assertEqual(self.call("mem_search",dict(query="order"))[0]["id"],1)
         self.call("migrate")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             self.assertEqual(db.execute("pragma user_version").fetchone()[0],2)
             self.assertEqual(db.execute("pragma integrity_check").fetchone()[0],"ok")
             self.assertEqual(db.execute("pragma foreign_key_check").fetchall(),[])

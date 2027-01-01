@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import update as u
 
-BIN = ROOT / "bin/bloodmem"
+BIN = ROOT / "bin" / u.EXE
 VERSION = re.search(r'version: "([^"]+)"', (ROOT / "core/package.blood").read_text())[1]
 
 
@@ -54,14 +54,30 @@ class Updates(unittest.TestCase):
         self.root = Path(temp.name).resolve() / "a user's home"
         self.home = self.root / "data"
         (self.home / "backups").mkdir(parents=True)
-        self.exe = self.root / ".local/bin/bloodmem"
+        self.exe = self.root / ".local/bin" / u.EXE
         self.exe.parent.mkdir(parents=True)
         self.db = self.home / "memory.db"
         self.helper = self.exe.with_name(u.HELPER)
         self.env = {"HOME": str(self.root), "BLOODMEM_HOME": str(self.home), "PATH": os.environ["PATH"]}
+        if u.WINDOWS:
+            self.env.update(USERPROFILE=str(self.root), LOCALAPPDATA=str(self.root / "Local"),
+                            SystemRoot=os.environ["SystemRoot"], TEMP=str(self.root), TMP=str(self.root))
         # A previous real build can be supplied for the release rehearsal.
         if os.getenv("BLOODMEM_OLD_BIN"):
             shutil.copy2(os.environ["BLOODMEM_OLD_BIN"], self.exe)
+        elif u.WINDOWS:
+            # Keep a runnable PE for the rollback test without needing an older release.
+            self.exe.write_bytes(BIN.read_bytes() + b"previous")
+            latest = u.latest
+
+            def check(current, only_check):
+                if self.exe.exists() and self.exe.read_bytes() == self.old and current == VERSION:
+                    current = "0.1.0"
+                return latest(current, only_check)
+
+            mock_release = patch.object(u, "latest", check)
+            mock_release.start()
+            self.addCleanup(mock_release.stop)
         else:
             self.exe.write_text(
                 f"""#!/bin/sh
@@ -75,7 +91,8 @@ exec {shlex.quote(str(BIN))} "$@"
             self.exe.chmod(0o755)
         self.old = self.exe.read_bytes()
         files = {f: (BIN.parent / f).read_bytes() for f in u.CLI}
-        self.release, self.raw = package(files, "linux-x64" if sys.platform == "linux" else "macos-arm64")
+        target = {"linux": "linux-x64", "darwin": "macos-arm64", "win32": "windows-x64"}
+        self.release, self.raw = package(files, target[sys.platform])
         self.output = io.StringIO()
         cm = redirect_stdout(self.output)
         cm.__enter__()
@@ -117,6 +134,13 @@ exec {shlex.quote(str(BIN))} "$@"
         u.local(self.exe, self.home, args())
         self.assertEqual(self.request.call_count, 1)
         self.assertFalse(self.db.exists())
+
+    @unittest.skipUnless(u.WINDOWS, "Windows locks the running image")
+    def test_replace_running_exe(self):
+        u.local(self.exe, self.home, args())
+        result = self.cmd(self.exe, "update", "--rollback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.exe.read_bytes(), self.old)
 
     def test_notice_only_when_opted_in(self):
         shutil.copy2(BIN, self.exe)

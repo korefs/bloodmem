@@ -2,7 +2,6 @@
 
 import argparse
 import base64
-import fcntl
 import hashlib
 import io
 import json
@@ -24,7 +23,9 @@ from pathlib import Path
 
 REPO = "korefs/bloodmem"
 HELPER = "bloodmem-update.py"
-CLI = ("bloodmem", HELPER)
+WINDOWS = os.name == "nt"
+EXE = "bloodmem.exe" if WINDOWS else "bloodmem"
+CLI = (EXE, HELPER, "utf8proc-LICENSE.md") if WINDOWS else (EXE, HELPER)
 WORKER = ("worker.mjs", "bloodmem.wasm", "wrangler.jsonc")
 LIMIT = 64 << 20
 
@@ -47,14 +48,15 @@ def semver(value):
 
 
 def store(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        try:
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-            os.replace(f.name, path)
-        finally:
-            Path(f.name).unlink(missing_ok=True)
+        os.replace(f.name, path)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
 
 
 class AssetRedirect(urllib.request.HTTPRedirectHandler):
@@ -170,9 +172,8 @@ def digest(path):
 
 def local(exe, home, args):
     root = exe.parent
-    helper = root / HELPER
     prior = root / ".bloodmem-rollback.json"
-    require(not exe.is_symlink() and not helper.is_symlink(), "refusing to replace symlinks")
+    require(not any((root / name).is_symlink() for name in CLI), "refusing to replace symlinks")
     current = installed(exe) if exe.exists() else "0.0.0"
     if args.rollback:
         require(prior.is_file(), "no saved local version")
@@ -196,9 +197,12 @@ def local(exe, home, args):
         release = latest(current, args.check)
         if not release:
             return
-        target = {("Linux", "x86_64"): "linux-x64", ("Darwin", "arm64"): "macos-arm64"}.get(
-            (platform.system(), platform.machine())
-        )
+        target = {
+            ("Linux", "x86_64"): "linux-x64",
+            ("Darwin", "arm64"): "macos-arm64",
+            ("Windows", "amd64"): "windows-x64",
+            ("Windows", "x86_64"): "windows-x64",
+        }.get((platform.system(), platform.machine().lower()))
         require(target, "no binary for this platform; build from source")
         files = download(release, target, CLI)
         version = release["tag_name"][1:]
@@ -207,7 +211,7 @@ def local(exe, home, args):
         stage = Path(tmp)
         for name, content in files.items():
             (stage / name).write_bytes(content)
-        candidate = stage / "bloodmem"
+        candidate = stage / EXE
         candidate.chmod(0o755)
         require(installed(candidate) == version, "binary version does not match the release")
         if HELPER in files:
@@ -244,11 +248,18 @@ def local(exe, home, args):
         }
         changed = []
         try:
-            for name in (HELPER, "bloodmem"):
-                if name in files:
+            for name in reversed(CLI):
+                if name not in files:
+                    continue
+                # Windows allows renaming the running image, but cannot overwrite it.
+                if WINDOWS and name == EXE and name in hashes:
+                    os.replace(exe, before / name)
+                    changed.append(name)
+                    os.rename(candidate, exe)
+                else:
                     os.replace(stage / name, root / name)
                     changed.append(name)
-            if "bloodmem" in hashes:
+            if EXE in hashes:
                 store(prior, json.dumps(record).encode())
             else:
                 prior.unlink(missing_ok=True)
@@ -445,11 +456,17 @@ def main():
         args.remote is None or (args.remote and args.cloud and args.check), "--remote requires --cloud --check"
     )
     require(not args.db or not (args.cloud or args.check), "--db is only for local updates and rollbacks")
-    os.umask(0o077)
-    home = Path(os.getenv("BLOODMEM_HOME") or Path.home() / ".local/share/bloodmem")
+    if WINDOWS:
+        base = Path(required("LOCALAPPDATA"))
+        require(base.is_absolute(), "use an absolute LOCALAPPDATA")
+        default_home, default_bin = base / "Bloodmem", base / "Programs/Bloodmem"
+    else:
+        os.umask(0o077)
+        default_home, default_bin = Path.home() / ".local/share/bloodmem", Path.home() / ".local/bin"
+    home = Path(os.getenv("BLOODMEM_HOME") or default_home)
     require(home.is_absolute(), "use an absolute BLOODMEM_HOME")
     script = Path(__file__).resolve()
-    exe = (script.parent if script.name == HELPER else Path.home() / ".local/bin") / "bloodmem"
+    exe = (script.parent if script.name == HELPER else default_bin) / EXE
 
     def execute():
         if args.cloud:
@@ -463,7 +480,15 @@ def main():
     lock_dir = home if args.cloud else exe.parent
     lock_dir.mkdir(parents=True, exist_ok=True)
     with (lock_dir / ".bloodmem-update.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if WINDOWS:
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         execute()
 
 
