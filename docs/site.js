@@ -24,7 +24,7 @@
   const englishTitle = document.title;
   function translate() {
     document.documentElement.lang = pt ? 'pt-BR' : 'en';
-    document.title = localized(englishTitle, 'Bloodmem — Memória local persistente para agentes de IA');
+    document.title = localized(englishTitle, 'Bloodmem — Memória que fica com você.');
     for (const [el, en] of labels) el.textContent = localized(en, el.dataset.pt);
     language.querySelector('span').textContent = localized('EN', 'PT');
     language.title = localized('Mudar para português', 'Switch to English');
