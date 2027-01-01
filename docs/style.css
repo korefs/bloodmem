@@ -103,12 +103,58 @@ h1 em{font:italic 400 1.14em/.78 Instrument,Georgia,serif;letter-spacing:-.038em
 .dots i{width:9px;height:9px;background:#44444b;border-radius:50%}
 .dots i:first-child{background:var(--red)}
 #replay{padding:10px;margin-right:-10px;font-size:16px}
+.term-foot[hidden]{display:none}
 .term-foot{border-top:1px solid var(--line);font-size:12px}
 .term-foot button,#copy-code{font:500 14px Inter,sans-serif;letter-spacing:-.025em;color:#eee}
 .term-foot button:hover,#replay:hover,#copy-code:hover,.inline:hover{color:var(--red)}
 pre{font:420 14px/1.85 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;letter-spacing:0;color:#e6e5ec;padding:26px}
 code{font:inherit}
+.demo-heading,.modes,#edit-command div{display:flex;align-items:center}
+.demo-heading{justify-content:space-between;margin-bottom:16px}
+.demo-heading .eyebrow{margin:0}
+.modes{padding:3px;background:#101013;border:1px solid var(--line);border-radius:10px}
+.modes button{padding:6px 16px;font-size:14px;font-weight:500;border-radius:7px;color:var(--soft)}
+.modes [aria-pressed=true]{background:#29292e;color:white;box-shadow:0 1px 4px #0005}
+.modes button:hover{color:white}
 #output{min-height:312px}
+#chat{min-height:280px}
+#edit-command{min-height:337px}
+#chat,#edit-command{padding:28px;font:450 15px/1.65 var(--mono);letter-spacing:0;overflow-wrap:anywhere}
+#chat{background:radial-gradient(ellipse at top right,#ff163008,transparent 65%),#0e0e11}
+#chat p{padding-left:24px;position:relative;margin-bottom:18px}
+#chat p:last-child{margin-bottom:0}
+#chat .request{font-weight:540}
+#chat p:before{position:absolute;left:0;color:var(--red);content:"❯"}
+#chat .answer:before{content:"✦";color:#eee}
+#chat .memory{color:#c6c2ca;font-size:.9em;line-height:1.6;padding-block:6px}
+#chat .memory:before{content:"";background:url(assets/mark.png) center/contain no-repeat;width:1.55em;height:1.55em;left:-.35em;filter:brightness(1.35)}
+#chat .shell{padding:12px 16px 12px 40px;background:linear-gradient(90deg,#ff394f14,#ff394f03);border:1px solid #ff394f3d;border-radius:8px}
+#chat .shell:before{content:"$";left:16px;color:#ff7586}
+#chat .shell mark{background:none;color:#ffd6dd;padding:0}
+#chat .exit{color:var(--soft)}
+#chat mark{background:#ff394f16;color:#ff92a0;padding:2px 5px;border-radius:4px;box-decoration-break:clone}
+#chat .typing:after{content:"";display:inline-block;width:.55em;height:1.05em;vertical-align:middle;background:var(--red)}
+#chat.closed:not([hidden]){display:grid;place-content:center;text-align:center;justify-items:center;background:radial-gradient(ellipse at center,#fa133419,transparent 65%),#0b0b0e}
+#chat.closed img{width:68px;filter:drop-shadow(0 0 18px #ff143955)}
+#chat.closed strong{font:550 21px Inter,sans-serif;letter-spacing:-.04em;margin:14px 0 6px}
+#chat.closed small{color:#bbb9c0}
+#edit-command div{border-bottom:1px solid var(--red);margin-top:24px;gap:12px}
+#command{min-width:0;width:100%;font:inherit;font-size:16px;background:none;border:0;padding:8px 0;color:white;outline:none}
+#edit-command small{display:block;margin:12px 0 28px;color:var(--soft)}
+#edit-command button{font:500 14px Inter,sans-serif;height:40px}
+#edit-command .primary{margin-left:16px}
+#edit{color:#bab8c0}
+#edit:hover{color:white}
+#edit svg{width:14px}
+#next{color:#ff7888}
+#next:hover{color:white}
+#next svg{width:16px}
+@media(prefers-reduced-motion:no-preference){
+  #chat.enter{animation:open-session .36s ease-out}
+  #chat.enter.closed img{animation:save-memory .65s ease-out}
+  @keyframes save-memory{from{opacity:0;transform:scale(.65)}60%{transform:scale(1.08)}}
+  @keyframes open-session{from{opacity:0;transform:translateY(8px) scale(.98)}}
+}
 #output .result{color:#aaa9b5}
 #output .cmd{color:#ff7786}
 #output .value{color:#ffcfac}
@@ -129,18 +175,6 @@ footer{gap:32px;padding-block:38px}
 footer .brand{margin-right:auto;color:white;font-size:20px}
 footer .inline{font-size:14px}
 footer .inline svg{transform:rotate(-90deg)}
-.harness{border-top:1px solid var(--line)}
-.harness .section-head>p:not(.eyebrow){max-width:62ch;margin-bottom:0}
-.sessions{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:44px}
-.sessions h3{margin:0;font:550 15px Inter,Arial,sans-serif;letter-spacing:-.02em;color:white}
-.sessions .result{color:#aaa9b5}
-.sessions .value{color:#ffcfac}
-.recalled{display:block;margin-top:8px;padding:10px 14px;border-left:2px solid var(--red);background:#ff133314}
-.harness-foot{display:flex;align-items:flex-start;justify-content:space-between;gap:24px 48px;margin-top:26px}
-.harness-foot p{color:var(--soft);font-size:14px;max-width:68ch}
-.harness-foot .inline{flex:none;color:#ff687a;font-size:14px}
-.harness-foot .inline:hover{color:white}
-
 @media(max-width:1050px){
   :root{--head:74px}
   .wrap{width:90%}
@@ -174,11 +208,12 @@ footer .inline svg{transform:rotate(-90deg)}
   .features p{max-width:33ch}
   .demo-layout,.install{grid-template-columns:1fr;gap:32px}
   .demo-layout{margin-top:33px}
-  .sessions{grid-template-columns:1fr;margin-top:33px}
-  .harness-foot{flex-direction:column}
-  .steps button{padding-block:13px}
-  .steps strong{font-size:19px}
-  .steps small{max-width:none}
+  .steps:not([hidden]){display:flex}
+  .steps button{display:flex;justify-content:flex-start;flex-direction:column;align-items:flex-start;gap:4px;padding:12px 6px;border-left:0;border-top:2px solid #ffffff19}
+  .steps [aria-pressed=true]{background:linear-gradient(#ff133314,transparent)}
+  .steps span{display:block;font-size:11px}
+  .steps small{display:none}
+  .steps strong{display:block;font-size:clamp(14px,3.5vw,18px);line-height:1.25}
   .section-head>p:not(.eyebrow){max-width:54ch}
 }
 @media(max-width:680px){
@@ -211,11 +246,18 @@ footer .inline svg{transform:rotate(-90deg)}
   .section{padding-block:64px}
   .section-head h2{font-size:clamp(35px,9vw,48px)}
   .section-head>p:not(.eyebrow){font-size:16px}
-  .steps small{font-size:14px}
   .term-head,.term-foot,.platforms{padding-inline:16px;height:50px;gap:13px}
   .term-head{font-size:11.5px}
   .setup pre,pre{font-size:12px;padding:18px}
-  #output{min-height:290px}
+  #output{min-height:288px}
+  #chat{min-height:250px}
+  #edit-command{min-height:300px}
+  #chat,#edit-command{font-size:13px;padding:22px 16px}
+  #chat p{padding-left:19px}
+  .term-foot button{font-size:13px;gap:5px}
+  .modes button{padding:5px 10px;font-size:13px}
+  .demo-heading .eyebrow{font-size:10px;gap:6px}
+  .demo-heading .eyebrow:before{width:14px}
   #requires{padding:16px 18px 0;font-size:13px}
   .setup>.inline{margin:0 18px 19px}
   footer{gap:18px;padding-block:26px;flex-wrap:wrap;font-size:13px}

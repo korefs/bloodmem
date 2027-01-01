@@ -76,9 +76,14 @@
     copied = setTimeout(() => copyState(false), 2300);
   });
 
-  // This is a scripted CLI walkthrough. Commands and return values mirror
-  // the example run on an empty database. No user data leaves the page.
-  const steps = all('.steps button');
+  // Both demos are local simulations. The command is only ever rendered as text.
+  const modes = all('.modes button');
+  const panels = [$('#conversation'), $('#cli')];
+  const chat = $('#chat');
+  const editor = $('#edit-command');
+  const command = $('#command');
+  const footer = $('.term-foot');
+  let cli = false, saved = command.value;
   const output = $('#output');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let index = 0, typing = 0, advance = 0;
@@ -109,13 +114,97 @@
     ];
   }
 
-  function showStep(i, animate = true, sequence = false) {
+  function conversation(i, instant, sequence) {
+    chat.setAttribute('aria-busy', 'true');
+    chat.replaceChildren();
+    chat.className = i === 1 ? 'closed' : '';
+    if (!instant) {
+      chat.offsetWidth; // Restart the entrance when replacing a session.
+      chat.classList.add('enter');
+    }
+    const playNext = delay => {
+      if (!instant && sequence && i < 2) advance = setTimeout(() => showStep(i + 1, true, true), delay);
+    };
+    if (i === 1) {
+      const logo = document.createElement('img');
+      logo.src = 'assets/mark.png';
+      logo.alt = '';
+      const title = document.createElement('strong');
+      title.textContent = localized('Session closed', 'Sessão encerrada');
+      const detail = document.createElement('small');
+      detail.textContent = localized('1 memory saved in Bloodmem', '1 memória salva no Bloodmem');
+      chat.append(logo, title, detail);
+      chat.setAttribute('aria-busy', 'false');
+      playNext(1900);
+      return;
+    }
+
+    const lines = i === 0 ? [
+      ['request', localized('Remember to run tests with ', 'Lembre de rodar os testes com '), saved],
+      ['answer', localized('Got it. I’ll use that for this project.', 'Combinado. Vou usar esse comando neste projeto.')],
+      ['memory', localized('Bloodmem saved the test command', 'O Bloodmem salvou o comando de testes')],
+      ['exit', '/exit']
+    ] : [
+      ['request', localized('How do I run the tests?', 'Como eu rodo os testes?')],
+      ['memory', localized('Bloodmem recalled 1 project memory', 'O Bloodmem recuperou 1 memória do projeto')],
+      ['answer', localized('Run this in the project root:', 'Rode na raiz do projeto:')],
+      ['shell', '', saved]
+    ];
+    function writeLine(n) {
+      const [kind, text, value = ''] = lines[n];
+      const line = document.createElement('p');
+      line.className = kind;
+      const message = document.createTextNode('');
+      const highlight = document.createElement('mark');
+      line.append(message);
+      chat.append(line);
+      let length = instant || kind === 'memory' ? Infinity : 0;
+      function type() {
+        length += kind === 'request' || kind === 'exit' ? 1 : 2;
+        message.data = text.slice(0, length);
+        if (value && length > text.length) {
+          if (!highlight.parentNode) line.append(highlight);
+          highlight.textContent = value.slice(0, length - text.length);
+        }
+        const more = length < text.length + value.length;
+        line.classList.toggle('typing', more);
+        if (more) typing = setTimeout(type, 31);
+        else if (n === lines.length - 1) {
+          chat.setAttribute('aria-busy', 'false');
+          playNext(650);
+        } else if (instant) writeLine(n + 1);
+        else typing = setTimeout(() => writeLine(n + 1), kind === 'memory' && i === 0 ? 1400 : 470);
+      }
+      type();
+    }
+    writeLine(0);
+  }
+
+  function stopDemo() {
     clearTimeout(typing);
     clearTimeout(advance);
+  }
+
+  function showStep(i, animate = true, sequence = false) {
+    stopDemo();
+    editor.hidden = true;
+    footer.hidden = false;
+    panels[0].hidden = chat.hidden = $('#edit').hidden = cli;
+    panels[1].hidden = output.hidden = $('#step-count').hidden = !cli;
+    modes.forEach((mode, n) => mode.setAttribute('aria-pressed', String(n === Number(cli))));
+    const steps = panels[Number(cli)].querySelectorAll('button');
+    const instant = !animate || reduced.matches;
+    $('#term-title').textContent = cli ? 'CLI' : localized('Session ', 'Sessão ') + (i === 2 ? '02' : '01');
     index = i;
     steps.forEach((button, n) => button.setAttribute('aria-pressed', String(n === i)));
+    $('#next span').textContent = i === 2 ? localized('Replay', 'Repetir') :
+      cli ? localized('Next step', 'Próximo') : i === 0 ? localized('Close', 'Fechar') : localized('New session', 'Nova sessão');
+    if (!cli) return conversation(i, instant, sequence);
     $('#step-count').textContent = '0' + (i + 1) + ' / 03';
-    $('#next span').textContent = i === 2 ? localized('Restart', 'Reiniciar') : localized('Next step', 'Próximo');
+    renderCLI(i, instant, sequence, steps.length);
+  }
+
+  function renderCLI(i, instant, sequence, count) {
     const tokens = [];
     for (const [operation, args] of walkthrough()[i]) {
       if (operation === '#') tokens.push(['result', '# ' + args + '\n\n']);
@@ -131,7 +220,6 @@
       output.append(node);
       return node;
     });
-    const instant = !animate || reduced.matches;
     const start = performance.now();
     function render() {
       let remaining = instant ? Infinity : Math.floor((performance.now() - start) / 9) + 1;
@@ -145,21 +233,65 @@
         }
       }
       cursor.remove();
-      if (!instant && sequence && i < steps.length - 1) {
+      if (!instant && sequence && i < count - 1) {
         advance = setTimeout(() => showStep(i + 1, true, true), 3400);
       }
     }
     render();
   }
-  steps.forEach((step, i) => step.addEventListener('click', () => showStep(i)));
-  $('#next').addEventListener('click', () => showStep((index + 1) % 3));
+  // Play once when the terminal first comes into view. Manual steps stay put.
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.intersectionRatio >= .55)) {
+      observer.disconnect();
+      showStep(0, true, true);
+    }
+  }, {threshold: .55});
+  observer.observe($('.terminal'));
+  $('#demo').addEventListener('click', () => observer.disconnect());
+  modes.forEach((mode, i) => mode.addEventListener('click', () => {
+    cli = i === 1;
+    showStep(0, true, true);
+  }));
+  panels.forEach(panel => panel.querySelectorAll('button').forEach((step, i) =>
+    step.addEventListener('click', () => showStep(i))));
+  $('#next').addEventListener('click', () => showStep((index + 1) % 3, true, index === 2));
   $('#replay').addEventListener('click', () => showStep(0, true, true));
-  all('a[href="#demo"]').forEach(link => link.addEventListener('click', () => showStep(0, true, true)));
-  reduced.addEventListener('change', () => showStep(index, false));
+  all('a[href="#demo"]').forEach(link => link.addEventListener('click', () => {
+    observer.disconnect();
+    cli = false;
+    showStep(0, true, true);
+  }));
+  $('#edit').addEventListener('click', () => {
+    stopDemo();
+    $('#term-title').textContent = 'Demo';
+    chat.hidden = footer.hidden = true;
+    editor.hidden = false;
+    command.value = saved;
+    command.focus({preventScroll:true});
+    command.select();
+  });
+  function cancelEdit() {
+    showStep(index, false);
+    $('#edit').focus();
+  }
+  $('#cancel').addEventListener('click', cancelEdit);
+  editor.addEventListener('keydown', e => { if (e.key === 'Escape') cancelEdit(); });
+  editor.addEventListener('submit', e => {
+    e.preventDefault();
+    if (!command.value.trim()) {
+      command.value = '';
+      command.reportValidity();
+      return;
+    }
+    saved = command.value.trim();
+    showStep(0, true, true);
+    $('#next').focus({preventScroll:true});
+  });
+  reduced.addEventListener('change', () => { if (editor.hidden) showStep(index, false); });
   function refresh() {
     translate();
     selectPlatform(ubuntu);
-    showStep(index, false);
+    if (editor.hidden) showStep(index, false);
   }
   language.hidden = false;
   language.addEventListener('click', () => {
